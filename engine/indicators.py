@@ -946,10 +946,24 @@ def merge_indicator_context(
     if frame.empty or context_df is None or context_df.empty:
         return frame
 
-    if len(pd.Index(frame.index.normalize()).unique()) > 1:
-        return frame
-
     context = context_df.copy().sort_index()
+    if len(pd.Index(frame.index.normalize()).unique()) > 1:
+        # The frame has its own warm-up, but it can still have a HOLE. On
+        # 30-Nov-2026 the feed was dead from 09:15 to 10:30; afterwards the
+        # frame held 1500 rows back to 23-Nov with that morning missing, and
+        # EMA_20_5m was 132 points low. The broker's bars for the hole were
+        # already in the context and were never used. Only session bars
+        # strictly inside the frame are added: the feed's own bars always win,
+        # and a newer bar may still be forming.
+        missing = context[(context.index > frame.index.min()) & (context.index < frame.index.max())]
+        missing = missing[~missing.index.isin(frame.index)]
+        missing = missing[[_dt_time(9, 15) <= ts.time() < _dt_time(15, 30) for ts in missing.index]]
+        if missing.empty:
+            return frame
+        # Not trimmed to max_rows: that would drop warm-up bars the frame had.
+        missing = missing[~missing.index.duplicated(keep="last")]
+        return pd.concat([frame, missing]).sort_index()
+
     context = context[context.index < frame.index.min()]
     if context.empty:
         return frame
