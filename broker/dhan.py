@@ -604,17 +604,21 @@ _MF_FLOOR_INTERVAL: float = 1.0
 # second as the header ticker or a monitor, and was the one Dhan refused. On
 # 22-Oct, 19-Nov, 27-Nov, 17-Dec and 24-Dec-2026 that cost the PE book its
 # entry candle. While a scan is waiting, no other caller may take the slot.
-_mf_priority_waiting: int = 0
+#
+# AND LIVE GOES BEFORE PAPER (Phil, 2026-12-30: "the live run has to get the
+# first price from Dhan not the paper"). While a live scan waits, paper does too.
+MF_LIVE, MF_PAPER, MF_OTHER = 2, 1, 0
+_mf_waiting: Dict[int, int] = {MF_LIVE: 0, MF_PAPER: 0}
 _MF_PRICE_ATTEMPTS: int = 4  # one a second: a refused scan is over in ~4s
 
 
-def _take_marketfeed_slot(priority: bool = False) -> float:
+def _take_marketfeed_slot(rank: int = MF_OTHER) -> float:
     """0.0 when this caller may send now (the slot is taken), else the seconds
     to wait before asking again. Never sleeps, so the event loop may call it."""
     global _mf_last_call
     interval = _MF_MIN_INTERVAL if _mf_throttle_enabled else _MF_FLOOR_INTERVAL
     with _mf_lock:
-        if not priority and _mf_priority_waiting > 0:
+        if any(count > 0 for waiting, count in _mf_waiting.items() if waiting > rank):
             return 0.05
         now = _time.monotonic()
         wait = interval - (now - _mf_last_call)
@@ -633,22 +637,21 @@ def _throttle_marketfeed():
         _time.sleep(wait)
 
 
-async def _throttle_marketfeed_async(priority: bool = False) -> None:
+async def _throttle_marketfeed_async(rank: int = MF_LIVE) -> None:
     """The same queue for the async client, without holding up the event loop."""
-    global _mf_priority_waiting
-    if priority:
+    if rank in _mf_waiting:
         with _mf_lock:
-            _mf_priority_waiting += 1
+            _mf_waiting[rank] += 1
     try:
         while True:
-            wait = _take_marketfeed_slot(priority)
+            wait = _take_marketfeed_slot(rank)
             if wait <= 0:
                 return
             await asyncio.sleep(wait)
     finally:
-        if priority:
+        if rank in _mf_waiting:
             with _mf_lock:
-                _mf_priority_waiting -= 1
+                _mf_waiting[rank] -= 1
 
 
 # ── The charts endpoints: paced, and briefly cached ──────────────────────────
@@ -3231,7 +3234,7 @@ class DhanClient:
         )
         return resp.json()
 
-    async def async_get_ltp(self, security_ids: list, exchange_segment: str = "NSE_EQ") -> dict:
+    async def async_get_ltp(self, security_ids: list, exchange_segment: str = "NSE_EQ", rank: int = MF_LIVE) -> dict:
         """Get LTP via httpx (true async)."""
         int_ids = [int(sid) for sid in security_ids]
         payload = {
@@ -3243,7 +3246,7 @@ class DhanClient:
         # Each attempt takes its own turn in the one-a-second queue. Retrying
         # 0.3s after a 429 only asked again inside the second that refused it.
         for attempt in range(1, _MF_PRICE_ATTEMPTS + 1):
-            await _throttle_marketfeed_async(priority=True)
+            await _throttle_marketfeed_async(rank)
             try:
                 resp = await _async_request_with_retry(
                     "POST",
@@ -3265,7 +3268,7 @@ class DhanClient:
         return resp.json().get("data", {})
 
     async def async_get_ltp_prices(
-        self, security_ids: list, exchange_segment: str = "NSE_FNO", ttl: float = 3.0
+        self, security_ids: list, exchange_segment: str = "NSE_FNO", ttl: float = 3.0, paper: bool = False
     ) -> dict:
         """Last prices for a batch of contracts, shared between callers.
 
@@ -3324,7 +3327,10 @@ class DhanClient:
         raw: dict | None = None
         failure: BaseException | None = None
         try:
-            raw = await self.async_get_ltp(missing, exchange_segment=exchange_segment)
+            if paper:
+                raw = await self.async_get_ltp(missing, exchange_segment=exchange_segment, rank=MF_PAPER)
+            else:
+                raw = await self.async_get_ltp(missing, exchange_segment=exchange_segment)
             for key, value in (raw.get(exchange_segment) or {}).items():
                 try:
                     price = float(value.get("last_price", value.get("ltp", 0)) if isinstance(value, dict) else value)

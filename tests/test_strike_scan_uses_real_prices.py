@@ -58,7 +58,7 @@ class CountingClient(dhan_mod.DhanClient):
             raise Exception("Dhan API 429: Too many requests")
         return {exchange_segment: {str(i): {"last_price": self._prices[i]} for i in ids if i in self._prices}}
 
-    async def async_get_ltp(self, ids, exchange_segment="NSE_FNO"):
+    async def async_get_ltp(self, ids, exchange_segment="NSE_FNO", rank=None):
         return self._payload(ids, exchange_segment)
 
     def get_ltp(self, ids, exchange_segment="NSE_FNO"):

@@ -225,6 +225,11 @@ def voided_trade_closes_day(trade: dict) -> bool:
     return bool(v and v.get("closes_day"))
 
 
+# How long paper stands back so the live books price their strike first. Under the
+# 3s the shared prices are kept, so paper normally reads live's answer.
+PAPER_SCAN_HEAD_START_SEC = 2.0
+
+
 class PaperPriceUnavailable(Exception):
     """No real option price was available, so paper will not trade on a model."""
 
@@ -2440,6 +2445,9 @@ class PaperTradingEngine:
         # through here means paper's answer IS live's answer.
         live_ltps = {}  # strike -> ltp
         if sec_id_map:
+            # LIVE ASKS FIRST. Paper reaches this line about a second before live
+            # does; it stands back, and by then live's answer is on the shelf.
+            await asyncio.sleep(PAPER_SCAN_HEAD_START_SEC)
             # ASK TWICE, as live does. Paper asked once and gave the candle up,
             # so one refusal at 09:20 meant buying at 09:25 or later -- a
             # different trade from the one the rule took.
@@ -2447,7 +2455,7 @@ class PaperTradingEngine:
                 fetch_error = None
                 try:
                     prices = await self.dhan.async_get_ltp_prices(
-                        list(sec_id_map.values()), exchange_segment=exchange_seg
+                        list(sec_id_map.values()), exchange_segment=exchange_seg, paper=True
                     )
                     live_ltps = {s: prices[sid] for s, sid in sec_id_map.items() if sid in prices}
                     if live_ltps:

@@ -1044,7 +1044,10 @@ class ZerodhaClient:
     async def async_verify_order_fill(self, order_id: str, max_wait_sec: int = 15) -> dict:
         return await asyncio.to_thread(self.verify_order_fill, order_id, max_wait_sec)
 
-    async def async_get_ltp_prices(self, security_ids: list, exchange_segment: str = "NSE_FNO", ttl: float = 3.0):
+    async def async_get_ltp_prices(
+        self, security_ids: list, exchange_segment: str = "NSE_FNO", ttl: float = 3.0, paper: bool = False
+    ):
+        # `paper` ranks a scan in Dhan's one-a-second queue; Kite has no such queue.
         return await asyncio.to_thread(self.get_ltp_prices, security_ids, exchange_segment)
 
     async def async_get_option_ltp(
