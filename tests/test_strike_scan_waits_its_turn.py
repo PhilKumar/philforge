@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from broker import dhan as dhan_mod  # noqa: E402
-from engine import paper_trading as paper_mod  # noqa: E402
+from engine import strike_board  # noqa: E402
 from engine.paper_trading import PaperPriceUnavailable, PaperTradingEngine  # noqa: E402
 
 STEP = 0.2  # the queue's second, shortened
@@ -194,7 +194,7 @@ class TheScanStandsInTheQueue(unittest.TestCase):
 
 
 class PaperAsksTwice(unittest.TestCase):
-    def _scan(self, answers, head_start=0.0):
+    def _scan(self, answers):
         engine = PaperTradingEngine.__new__(PaperTradingEngine)
         engine.events = []
         engine.log_event = lambda kind, message, *a, **k: engine.events.append(message)
@@ -205,7 +205,7 @@ class PaperAsksTwice(unittest.TestCase):
 
         with (
             mock.patch.object(ScripMaster, "lookup", side_effect=lambda sym, strike, exp, typ: str(strike)),
-            mock.patch.object(paper_mod, "PAPER_SCAN_HEAD_START_SEC", head_start),
+            mock.patch.object(strike_board, "FLAG_GRACE_SEC", 0.0),
         ):
             return engine, asyncio.run(
                 engine._find_premium_strike("NIFTY", "2026-12-29", "PE", 250.0, 25650.0, 50, mode="near")
@@ -217,12 +217,9 @@ class PaperAsksTwice(unittest.TestCase):
         self.assertEqual((strike, premium), (25700, 248.0))
         self.assertEqual(engine.dhan.async_get_ltp_prices.await_count, 2)
 
-    def test_it_stands_back_for_live_and_says_it_is_paper(self):
-        began = time.monotonic()
-        engine, _ = self._scan([{25700: 248.0}], head_start=0.2)
-        self.assertGreaterEqual(time.monotonic() - began, 0.19)
+    def test_its_own_ask_ranks_behind_live(self):
+        engine, _ = self._scan([{25700: 248.0}])
         self.assertTrue(engine.dhan.async_get_ltp_prices.await_args.kwargs["paper"])
-        self.assertLess(paper_mod.PAPER_SCAN_HEAD_START_SEC, 3.0)  # the shelf must still hold live's answer
 
     def test_with_no_price_at_all_it_still_refuses_to_guess(self):
         with self.assertRaises(PaperPriceUnavailable):

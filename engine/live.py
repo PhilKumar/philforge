@@ -127,6 +127,7 @@ from engine.indicators import (
     normalize_strategy_indicators,
     pinned_sessions,
 )
+from engine.strike_board import live_finished, live_picked, live_signalled
 from engine.strike_utils import round_to_nearest_step
 from engine.timeframes import (
     candle_close_time,
@@ -2944,6 +2945,7 @@ class LiveEngine:
                                     "retry_at": None,
                                 }
                                 self._entry_signal_pending = True
+                                self._tell_paper(live_signalled)
                                 self._signal_candle = {
                                     "Signal_Candle_Open": float(latest_row["open"]),
                                     "Signal_Candle_High": float(latest_row["high"]),
@@ -3153,8 +3155,25 @@ class LiveEngine:
         return live_row
 
     # ── Pending Order Management (Quantman Way) ──────────────
+    def _tell_paper(self, say) -> None:
+        """Raise or lower this book's flag on the strike board, for paper.
+
+        Never lets anything out: this runs on the live order path, and paper's
+        convenience is not worth a live entry.
+        """
+        try:
+            if "zerodha" in type(self.dhan).__module__:
+                return  # priced by Kite, not Dhan (see engine/strike_board.py)
+            symbol = ScripMaster.instrument_to_symbol(self.strategy.get("instrument", "26000"))
+            for leg in self.strategy.get("legs") or []:
+                if str(leg.get("strike_type", "") or "").startswith("premium_"):
+                    say(id(self), symbol, leg.get("option_type", "CE"))
+        except Exception:
+            pass
+
     def _clear_pending_order(self):
         """Clear pending order state."""
+        self._tell_paper(live_finished)
         self._pending_order = None
         self._entry_signal_pending = False
         self._signal_candle = None
@@ -3187,6 +3206,7 @@ class LiveEngine:
         po["attempts"] = po.get("attempts", 0) + 1
         attempt = po["attempts"]
 
+        self._tell_paper(live_signalled)
         self.log_event("entry", f"🚀 Firing entry (attempt {attempt}/2) at {_now_ist().strftime('%H:%M:%S.%f')[:12]}")
 
         await self._enter_trade(row, callback)
@@ -3481,6 +3501,7 @@ class LiveEngine:
                             "retry_at": None,
                         }
                         self._entry_signal_pending = True
+                        self._tell_paper(live_signalled)
                         self._signal_candle = {
                             "Signal_Candle_Open": float(latest_row["open"]),
                             "Signal_Candle_High": float(latest_row["high"]),
@@ -3747,6 +3768,21 @@ class LiveEngine:
                     # the caller's attempt 2/2 asks again a moment later.
                     self.log_event("error", f"⛔ Entry abandoned — {exc}")
                     return
+                self._tell_paper(
+                    lambda owner, symbol, side, leg_side=opt_type: (
+                        side == leg_side
+                        and live_picked(
+                            owner,
+                            symbol,
+                            side,
+                            expiry=expiry,
+                            mode=mode,
+                            target=strike_value,
+                            strike=strike,
+                            premium=scanned_premium,
+                        )
+                    )
+                )
                 self.log_event("info", f"🎯 {strike_type} target=₹{strike_value} → strike={strike}")
             else:
                 strike = self._calculate_strike(leg, entry_spot, strike_step)

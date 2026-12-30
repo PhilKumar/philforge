@@ -96,6 +96,7 @@ from engine.indicators import (
     normalize_strategy_indicators,
     pinned_sessions,
 )
+from engine.strike_board import paper_waits_for_live
 from engine.strike_utils import round_to_nearest_step
 from engine.timeframes import (
     candle_close_time,
@@ -223,11 +224,6 @@ def is_voided_paper_trade(trade: dict) -> bool:
 def voided_trade_closes_day(trade: dict) -> bool:
     v = _voided_entry(trade)
     return bool(v and v.get("closes_day"))
-
-
-# How long paper stands back so the live books price their strike first. Under the
-# 3s the shared prices are kept, so paper normally reads live's answer.
-PAPER_SCAN_HEAD_START_SEC = 2.0
 
 
 class PaperPriceUnavailable(Exception):
@@ -2422,6 +2418,12 @@ class PaperTradingEngine:
         Fetches ALL strikes in a single batched LTP call so coverage is complete.
         Falls back to estimated premium only for strikes missing from ScripMaster.
         """
+        # LIVE PICKS FIRST, and paper takes the same strike at the same premium.
+        picked = await paper_waits_for_live(symbol, option_type, expiry=expiry, mode=mode, target=target_prem)
+        if picked is not None:
+            self.log_event("info", f"🤝 live's own pick: strike={picked[0]} (premium ₹{picked[1]:.2f})")
+            return picked
+
         from broker.dhan import ScripMaster
 
         atm = round_to_nearest_step(spot, strike_step)
@@ -2445,9 +2447,6 @@ class PaperTradingEngine:
         # through here means paper's answer IS live's answer.
         live_ltps = {}  # strike -> ltp
         if sec_id_map:
-            # LIVE ASKS FIRST. Paper reaches this line about a second before live
-            # does; it stands back, and by then live's answer is on the shelf.
-            await asyncio.sleep(PAPER_SCAN_HEAD_START_SEC)
             # ASK TWICE, as live does. Paper asked once and gave the candle up,
             # so one refusal at 09:20 meant buying at 09:25 or later -- a
             # different trade from the one the rule took.
