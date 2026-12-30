@@ -222,13 +222,24 @@ class AGuessedChainCannotChooseAStrike(unittest.TestCase):
         self.assertIn("Entry abandoned", src)
 
     def test_a_partly_priced_chain_still_trades(self):
-        """A model filling ONE gap is fine; being the whole basis is not."""
+        """It trades, but only on a strike with a real price."""
         client = CountingClient(prices={42631: 252.60})  # only 23800 quotes
         engine = self._engine(client)
         strike, premium = asyncio.run(
             engine._find_premium_strike("NIFTY", "2026-09-08", "CE", 250.0, 23969.55, 50, mode="above")
         )
-        self.assertTrue(strike > 0)
+        self.assertEqual((strike, premium), (23800, 252.60))
+
+    def test_a_modelled_price_never_beats_a_real_one(self):
+        """23850 is modelled nearest to the target; only 23800 has a real quote."""
+        for mode in ("near", "above", "below"):
+            dhan_mod._api_cache.clear()
+            engine = self._engine(CountingClient(prices={42631: 270.0}))
+            engine._estimate_premium = lambda *a: 250.0
+            picked = asyncio.run(
+                engine._find_premium_strike("NIFTY", "2026-09-08", "CE", 250.0, 23969.55, 50, mode=mode)
+            )
+            self.assertEqual(picked, (23800, 270.0), mode)
 
 
 if __name__ == "__main__":

@@ -3155,8 +3155,8 @@ class LiveEngine:
         return live_row
 
     # ── Pending Order Management (Quantman Way) ──────────────
-    def _tell_paper(self, say) -> None:
-        """Raise or lower this book's flag on the strike board, for paper.
+    def _tell_paper(self, say, only_leg=None, **pick) -> None:
+        """Tell the strike board about this book's premium legs, for paper.
 
         Never lets anything out: this runs on the live order path, and paper's
         convenience is not worth a live entry.
@@ -3165,9 +3165,11 @@ class LiveEngine:
             if "zerodha" in type(self.dhan).__module__:
                 return  # priced by Kite, not Dhan (see engine/strike_board.py)
             symbol = ScripMaster.instrument_to_symbol(self.strategy.get("instrument", "26000"))
-            for leg in self.strategy.get("legs") or []:
-                if str(leg.get("strike_type", "") or "").startswith("premium_"):
-                    say(id(self), symbol, leg.get("option_type", "CE"))
+            for leg in [only_leg] if only_leg is not None else self.strategy.get("legs") or []:
+                kind, _, mode = str(leg.get("strike_type", "") or "").partition("_")
+                if kind == "premium":
+                    side = leg.get("option_type", "CE")
+                    say(id(self), symbol, side, mode=mode, target=leg.get("strike_value", 0), **pick)
         except Exception:
             pass
 
@@ -3768,21 +3770,7 @@ class LiveEngine:
                     # the caller's attempt 2/2 asks again a moment later.
                     self.log_event("error", f"⛔ Entry abandoned — {exc}")
                     return
-                self._tell_paper(
-                    lambda owner, symbol, side, leg_side=opt_type: (
-                        side == leg_side
-                        and live_picked(
-                            owner,
-                            symbol,
-                            side,
-                            expiry=expiry,
-                            mode=mode,
-                            target=strike_value,
-                            strike=strike,
-                            premium=scanned_premium,
-                        )
-                    )
-                )
+                self._tell_paper(live_picked, leg, expiry=expiry, strike=strike, premium=scanned_premium)
                 self.log_event("info", f"🎯 {strike_type} target=₹{strike_value} → strike={strike}")
             else:
                 strike = self._calculate_strike(leg, entry_spot, strike_step)
@@ -4814,7 +4802,7 @@ class LiveEngine:
           above -> cheapest strike with premium >= target
           below -> most expensive strike with premium <= target
         Fetches ALL strikes in a single batched LTP call so coverage is complete.
-        Falls back to estimated premium only for strikes missing from ScripMaster.
+        A strike with no real price is counted in the log but never chosen.
         """
         from broker.dhan import ScripMaster
 
@@ -4875,15 +4863,18 @@ class LiveEngine:
         # NO REAL PRICE, NO STRIKE. `_estimate_premium` is a rough model -- on
         # 2026-09-03 it priced 23800 CE at Rs 227.35 when the market had it at
         # Rs 252.60, which put it under the Rs 250 rule and bought a different
-        # contract for Rs 5,460 more. A model is fine for filling a gap in an
-        # otherwise real chain; it must not be the whole basis for choosing
-        # what to buy. Skipping an entry is recoverable, buying the wrong
+        # contract for Rs 5,460 more. Skipping an entry is recoverable, buying the wrong
         # contract is not.
         if live_count == 0:
             raise PremiumScanUnavailable(
                 f"no live prices for any of {len(candidates)} {symbol} {option_type} strikes; "
                 "refusing to pick a strike from estimates alone"
             )
+
+        # Only a real price can win (the project rule: never buy on estimated
+        # prices). One real quote used to be enough to let a modelled strike
+        # through beside it.
+        candidates = [c for c in candidates if c[2] == "live"]
 
         if mode == "above":
             valid = [(s, p) for s, p, _ in candidates if p >= target_prem]

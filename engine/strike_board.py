@@ -33,62 +33,55 @@ PICK_LIMIT_SEC = 20.0
 FRESH_SEC = 25.0
 _POLL_SEC = 0.05
 
-_rounds: dict[tuple[str, str], dict] = {}
+# (symbol, side, mode, target) -> {live book: its attempt}. One entry per RULE and
+# per BOOK: with one slot per symbol and side, a second live PE book on another
+# rule (or a second premium leg) wiped out the pick paper was waiting for.
+_rounds: dict[tuple, dict] = {}
 
 
-def _key(symbol, option_type) -> tuple[str, str]:
-    return str(symbol or "").upper(), str(option_type or "").upper()
+def _key(symbol, option_type, mode, target) -> tuple:
+    return str(symbol or "").upper(), str(option_type or "").upper(), str(mode), round(float(target or 0), 2)
 
 
-def live_signalled(owner, symbol, option_type) -> None:
+def _write(owner, key, state, pick=None) -> None:
+    now = time.monotonic()
+    books = {o: r for o, r in _rounds.get(key, {}).items() if now - r["at"] <= FRESH_SEC}
+    books[owner] = {"state": state, "at": now, "pick": pick}
+    _rounds[key] = books
+
+
+def live_signalled(owner, symbol, option_type, *, mode, target) -> None:
     """A live entry signal fired: paper waits from here. Safe to call again."""
-    current = _rounds.get(_key(symbol, option_type))
-    if current and current["owner"] == owner and current["state"] == "waiting":
-        current["at"] = time.monotonic()
-        return
-    _rounds[_key(symbol, option_type)] = {"owner": owner, "state": "waiting", "at": time.monotonic(), "pick": None}
+    _write(owner, _key(symbol, option_type, mode, target), "waiting")
 
 
-def live_picked(owner, symbol, option_type, *, expiry, mode, target, strike, premium) -> None:
-    _rounds[_key(symbol, option_type)] = {
-        "owner": owner,
-        "state": "picked",
-        "at": time.monotonic(),
-        "pick": {
-            "rule": (str(expiry), str(mode), round(float(target), 2)),
-            "strike": int(strike),
-            "premium": float(premium),
-        },
-    }
+def live_picked(owner, symbol, option_type, *, mode, target, expiry, strike, premium) -> None:
+    pick = {"expiry": str(expiry), "strike": int(strike), "premium": float(premium)}
+    _write(owner, _key(symbol, option_type, mode, target), "picked", pick)
 
 
-def live_finished(owner, symbol, option_type) -> None:
+def live_finished(owner, symbol, option_type, *, mode, target) -> None:
     """The live attempt is over. A strike already picked stays on the board."""
-    current = _rounds.get(_key(symbol, option_type))
-    if current and current["owner"] == owner and current["state"] == "waiting":
+    current = _rounds.get(_key(symbol, option_type, mode, target), {}).get(owner)
+    if current and current["state"] == "waiting":
         current["state"] = "none"
-
-
-def _fresh(symbol, option_type) -> Optional[dict]:
-    current = _rounds.get(_key(symbol, option_type))
-    if current is None or time.monotonic() - current["at"] > FRESH_SEC:
-        return None
-    return current
 
 
 async def paper_waits_for_live(symbol, option_type, *, expiry, mode, target) -> Optional[tuple[int, float]]:
     """(strike, premium) live picked under this same rule, or None: paper asks."""
+    key = _key(symbol, option_type, mode, target)
     began = time.monotonic()
     while True:
-        current = _fresh(symbol, option_type)
-        if current is not None and current["state"] == "picked":
-            pick = current["pick"]
-            if pick["premium"] > 0 and pick["rule"] == (str(expiry), str(mode), round(float(target), 2)):
-                return pick["strike"], pick["premium"]
-            return None  # live trades another rule: its strike is not this book's
-        if current is not None and current["state"] == "none":
-            return None
-        waited = time.monotonic() - began
-        if waited >= (PICK_LIMIT_SEC if current is not None else FLAG_GRACE_SEC):
+        now = time.monotonic()
+        books = [r for r in _rounds.get(key, {}).values() if now - r["at"] <= FRESH_SEC]
+        picks = [r for r in books if r["state"] == "picked" and r["pick"]["expiry"] == str(expiry)]
+        picks = [r for r in picks if r["pick"]["premium"] > 0]
+        if picks:
+            newest = max(picks, key=lambda r: r["at"])["pick"]
+            return newest["strike"], newest["premium"]
+        waiting = any(r["state"] == "waiting" for r in books)
+        if books and not waiting:
+            return None  # every live book on this rule ended without a usable pick
+        if now - began >= (PICK_LIMIT_SEC if waiting else FLAG_GRACE_SEC):
             return None
         await asyncio.sleep(_POLL_SEC)

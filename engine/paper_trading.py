@@ -2416,7 +2416,7 @@ class PaperTradingEngine:
           above -> cheapest premium that is >= target (min premium constraint)
           below -> most expensive premium that is <= target (max premium constraint)
         Fetches ALL strikes in a single batched LTP call so coverage is complete.
-        Falls back to estimated premium only for strikes missing from ScripMaster.
+        A strike with no real price is counted in the log but never chosen.
         """
         # LIVE PICKS FIRST, and paper takes the same strike at the same premium.
         picked = await paper_waits_for_live(symbol, option_type, expiry=expiry, mode=mode, target=target_prem)
@@ -2498,6 +2498,11 @@ class PaperTradingEngine:
                 f"no live prices for any of {len(candidates)} {symbol} {option_type} strikes; "
                 "refusing to pick a strike from estimates alone"
             )
+
+        # Only a real price can win (the project rule: never buy on estimated
+        # prices). One real quote used to be enough to let a modelled strike
+        # through beside it.
+        candidates = [c for c in candidates if c[2] == "live"]
 
         if mode == "above":
             valid = [(s, p) for s, p, _ in candidates if p >= target_prem]

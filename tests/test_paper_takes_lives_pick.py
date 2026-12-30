@@ -54,12 +54,9 @@ class StrictOrder(unittest.TestCase):
         engine._pending_order = {"attempts": 0}
         return engine
 
-    def _pick(self, live, strike=25750, premium=246.9, target=250):
-        live._tell_paper(
-            lambda owner, symbol, side: board.live_picked(
-                owner, symbol, side, expiry=EXPIRY, mode="near", target=target, strike=strike, premium=premium
-            )
-        )
+    def _pick(self, live, strike=25750, premium=246.9, leg=None):
+        leg = leg or live.strategy["legs"][0]
+        live._tell_paper(board.live_picked, leg, expiry=EXPIRY, strike=strike, premium=premium)
 
     def _paper(self):
         engine = PaperTradingEngine.__new__(PaperTradingEngine)
@@ -145,12 +142,50 @@ class StrictOrder(unittest.TestCase):
         self.assertLess(took, 1.5)
 
     def test_another_rules_strike_is_not_taken(self):
-        live = self._live()
+        live = self._live(legs=[{**LEG, "strike_value": 300}])
 
         async def story():
-            self._pick(live, target=300)
+            self._pick(live)
 
         self.assertEqual(self._together(story)[0], (25700, 251.0))
+
+    def test_a_second_live_book_on_another_rule_does_not_wipe_the_pick(self):
+        live, other = self._live(), self._live(legs=[{**LEG, "strike_value": 300}])
+
+        async def story():
+            live._tell_paper(board.live_signalled)
+            other._tell_paper(board.live_signalled)
+            self._pick(other, strike=25850, premium=299.0)
+            await asyncio.sleep(0.4)
+            self._pick(live)
+
+        got, asked, _ = self._together(story)
+        self.assertEqual((got, asked), ((25750, 246.9), 0))
+
+    def test_one_live_book_giving_up_does_not_end_the_wait_for_another(self):
+        live, other = self._live(), self._live()
+
+        async def story():
+            live._tell_paper(board.live_signalled)
+            other._tell_paper(board.live_signalled)
+            other._tell_paper(board.live_finished)
+            await asyncio.sleep(0.4)
+            self._pick(live)
+
+        got, asked, _ = self._together(story)
+        self.assertEqual((got, asked), ((25750, 246.9), 0))
+
+    def test_two_pe_legs_each_keep_their_own_pick(self):
+        far = {**LEG, "strike_value": 100}
+        live = self._live(legs=[LEG, far])
+
+        async def story():
+            live._tell_paper(board.live_signalled)
+            self._pick(live, leg=LEG)
+            self._pick(live, strike=25300, premium=101.0, leg=far)
+
+        got, asked, _ = self._together(story)
+        self.assertEqual((got, asked), ((25750, 246.9), 0))
 
     def test_a_ce_book_does_not_hold_a_pe_paper_book(self):
         live = self._live(legs=[{**LEG, "option_type": "CE"}])
@@ -163,7 +198,8 @@ class StrictOrder(unittest.TestCase):
     def test_yesterdays_or_an_earlier_candles_pick_is_ignored(self):
         live = self._live()
         self._pick(live)
-        board._rounds[("NIFTY", "PE")]["at"] -= board.FRESH_SEC + 1
+        for books in board._rounds.values():
+            books[id(live)]["at"] -= board.FRESH_SEC + 1
         self.assertEqual(self._together(lambda: asyncio.sleep(0))[0], (25700, 251.0))
 
     def test_a_zerodha_book_raises_no_flag(self):
@@ -183,12 +219,33 @@ class StrictOrder(unittest.TestCase):
         live.strategy = None
         live._tell_paper(board.live_signalled)
 
+    def test_the_real_live_entry_hands_its_pick_to_paper(self):
+        """The real `_enter_trade`, stopped at the funds check, before any order."""
+        live = self._live()
+        live.session_date = live.current_time = None
+        live.current_spot = 25650.0
+        live.entry_conditions, live._condition_debug, live._prev_row = [], {}, None
+        live.deploy_config = {}
+        live._find_premium_strike = mock.AsyncMock(return_value=(25750, 246.9))
+        live._can_enter_trade = mock.AsyncMock(return_value=False)
+
+        async def story():
+            with (
+                mock.patch("engine.live.ScripMaster.resolve_expiry", return_value=EXPIRY),
+                mock.patch("engine.live.ScripMaster.get_lot_size", return_value=65),
+                mock.patch("engine.live.decision_why", return_value={}),
+            ):
+                await live._enter_trade(None)
+
+        got, asked, _ = self._together(story)
+        self.assertEqual((got, asked), ((25750, 246.9), 0))
+
     def test_the_live_entry_itself_writes_the_pick(self):
         source = (ROOT / "engine" / "live.py").read_text(encoding="utf-8")
         self.assertEqual(source.count("self._tell_paper(live_signalled)"), 3)  # both signal paths, and each firing
         entry = source[source.index("    async def _enter_trade(") :]
-        self.assertLess(entry.index("await self._find_premium_strike("), entry.index("and live_picked("))
-        self.assertLess(entry.index("and live_picked("), entry.index("leg_plans.append("))
+        self.assertLess(entry.index("await self._find_premium_strike("), entry.index("self._tell_paper(live_picked"))
+        self.assertLess(entry.index("self._tell_paper(live_picked"), entry.index("leg_plans.append("))
 
 
 if __name__ == "__main__":
