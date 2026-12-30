@@ -58,6 +58,8 @@ jobs:
             if [ ! -d "$APP_DIR" ]; then echo "No PhilForge app dir found on server" >&2; exit 1; fi;
             cd "$APP_DIR" &&
             git fetch origin main &&
+            LOCK="$(git show '"${TARGET_SHA}"':deploy/market_hours_lock.py)" &&
+            python3 -c "$LOCK" &&
             git checkout main &&
             git reset --hard '"${TARGET_SHA}"' &&
             bash deploy/cd-deploy.sh
