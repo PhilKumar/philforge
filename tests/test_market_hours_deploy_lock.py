@@ -10,6 +10,7 @@ import io
 import json
 import os
 import re
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -112,11 +113,30 @@ class ItMatchesTheAppAndTheDeploy(unittest.TestCase):
     def test_it_is_asked_before_anything_moves(self):
         flow = (ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
         self.assertLess(flow.index("market_hours_lock.py"), flow.index("git checkout main"))
+        self.assertLess(flow.index("Deploy-Now: yes"), flow.index("market_hours_lock.py"))
         self.assertLess(flow.index("git checkout main"), flow.index("git reset --hard"))
         script = (ROOT / "deploy" / "cd-deploy.sh").read_text(encoding="utf-8")
         asked = script.index('deploy/market_hours_lock.py"')
         self.assertLess(asked, script.index("pip install"))
         self.assertTrue(re.search(r"^set -euo pipefail$", script[:asked], re.M), "a refusal must end the script")
+
+    def test_push_now_opens_the_lock_for_that_commit_only(self):
+        """The workflow's own line, run by bash against real commits."""
+        flow = (ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
+        line = next(x.strip() for x in flow.splitlines() if "Deploy-Now: yes" in x)
+        line = line.replace("""'"${TARGET_SHA}"'""", "HEAD").removesuffix("&&")
+
+        def forced(repo, message):
+            git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+            subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", message], cwd=repo, check=True)
+            script = f"unset FORCE_DEPLOY; {line}; echo ${{FORCE_DEPLOY:-0}}"
+            return subprocess.run(["bash", "-c", script], cwd=repo, check=True, capture_output=True, text=True).stdout
+
+        with tempfile.TemporaryDirectory() as repo:
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            self.assertEqual(forced(repo, "Fix\n\nDeploy-Now: yes\nCo-Authored-By: x"), "1\n")
+            self.assertEqual(forced(repo, "The next push"), "0\n")
+            self.assertEqual(forced(repo, "Text that mentions Deploy-Now: yes in passing"), "0\n")
 
 
 if __name__ == "__main__":

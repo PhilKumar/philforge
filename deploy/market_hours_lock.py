@@ -13,7 +13,13 @@ family). If the app does not answer, it reads the saved books: stopping a book
 deletes its file, so a recent file is a running book. If neither can be read it
 refuses, because not knowing is not the same as nothing running.
 
-Exit 0: go ahead. Exit 78: refused. FORCE_DEPLOY=1 skips the check.
+Exit 0: go ahead. Exit 78: refused.
+
+Phil, 2026-12-30: "sometimes I need to push updates during live trades also but
+sometimes I don't". When he says "push now", the pushed commit's message carries
+the line `Deploy-Now: yes`; the GitHub deploy reads it from that commit alone and
+sets FORCE_DEPLOY=1, so it opens the lock once and not for the next push.
+
 Runs BEFORE the checkout moves, so a refusal leaves the old code in place.
 Standard library only: it runs outside the venv.
 """
@@ -78,9 +84,12 @@ def saved_books(root, today):
 
 
 def check(app_dir, port, now):
-    if os.environ.get("FORCE_DEPLOY") == "1" or not session_is_open(now):
+    if not session_is_open(now):
         return 0
     at = now.strftime("%H:%M")
+    if os.environ.get("FORCE_DEPLOY") == "1":
+        log(f"NSE session is open (IST {at}); the lock was skipped on purpose. Going ahead.")
+        return 0
     running = app_says(port)
     if running is False:
         log(f"NSE session is open (IST {at}); the app says no engine is running. Going ahead.")
@@ -98,7 +107,7 @@ def check(app_dir, port, now):
                 return 0
             why = "the app did not answer and these books are saved: " + ", ".join(books)
     log(f"REFUSING TO DEPLOY: NSE session is open (IST {at}) and {why}.")
-    log("Nothing was changed. Wait for 15:30 IST, or run it on the server with FORCE_DEPLOY=1.")
+    log("Nothing was changed. Wait for 15:30 IST, or push a commit that says `Deploy-Now: yes`.")
     return REFUSED
 
 
