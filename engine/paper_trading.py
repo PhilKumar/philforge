@@ -87,6 +87,7 @@ def statutory_round_charges(*, entry_premium, exit_premium, quantity, lots, opti
         return 0.0
 
 
+from engine import signal_report
 from engine.indicators import (
     LIVE_CONTEXT_ROWS,
     SessionBook,
@@ -1145,6 +1146,7 @@ class PaperTradingEngine:
 
     def _arm_pending_entry(self, signal_candle_time: datetime, latest_row: pd.Series) -> None:
         self._entry_signal_pending = True
+        signal_report.signalled(self, "paper", signal_candle_time)
         self._pending_signal_candle_time = signal_candle_time
         self._pending_entry_ready_at = next_entry_ready_at(signal_candle_time, self._get_timeframe_spec().requested)
         self._signal_candle = {
@@ -1501,7 +1503,9 @@ class PaperTradingEngine:
                                     "entry",
                                     f"🚀 Executing pending entry at {pending_now.strftime('%H:%M:%S')} (next candle open)",
                                 )
+                                signal_report.entering(self)
                                 await self._enter_trade(latest_row)
+                                signal_report.tried(self, last=True)
                         if callback:
                             await self._emit_callback(callback, self.get_status())
                         continue
@@ -1609,7 +1613,9 @@ class PaperTradingEngine:
                             self.log_event(
                                 "entry", f"🚀 Executing pending entry at {now.strftime('%H:%M:%S')} (next candle open)"
                             )
+                            signal_report.entering(self)
                             await self._enter_trade(latest_row)
+                            signal_report.tried(self, last=True)
                     else:
                         prev_row = df_with_indicators.iloc[-2] if len(df_with_indicators) >= 2 else None
                         entry_triggered, self._condition_debug = self._evaluate_entry_conditions_with_debug(
@@ -1947,7 +1953,9 @@ class PaperTradingEngine:
                         self.log_event(
                             "entry", f"🚀 Executing pending entry @ {now.strftime('%H:%M:%S')} (next candle open)"
                         )
+                        signal_report.entering(self)
                         await self._enter_trade(latest_row)
+                        signal_report.tried(self, last=True)
             elif is_new_strategy_candle:
                 prev_row = eval_df.iloc[-2] if len(eval_df) >= 2 else None
                 entry_triggered, self._condition_debug = self._evaluate_entry_conditions_with_debug(
@@ -2297,6 +2305,10 @@ class PaperTradingEngine:
                     self.log_event("info", f"🎯 {strike_type} target=₹{strike_value} → strike={strike}")
                 else:
                     strike = self._calculate_strike(leg, entry_spot, strike_step)
+
+                signal_report.picked(
+                    self, i + 1, leg, strike=strike, option_type=option_type, expiry=expiry, price=scanned_premium
+                )
 
                 # Get entry premium — reuse from scan if available, else fetch fresh
                 entry_premium = scanned_premium if scanned_premium > 0 else 0.0

@@ -21368,7 +21368,70 @@ let _selectedLiveTab = 0;     // index of selected tab
 const _LIVE_TRADES_PER_PAGE = 10;
 let _liveClosedPages = {};    // mode:run_id → current page number
 
+// ── Signal report: live's strike against paper's, one row per entry signal ──
+// Phil, 2026-12-30. Built by engine/signal_report.py; a push says when to read.
+const _SIGNAL_REPORT_FEW = 5;
+let _signalReports = [];
+let _signalReportsAll = false;
+
+async function loadSignalReports() {
+  try {
+    const res = await fetch('/api/engines/signal-reports', { credentials: 'same-origin', cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    _signalReports = (await res.json()).reports || [];
+    renderSignalReports();
+  } catch (e) {
+    console.error('Signal report fetch error:', e);
+    const body = document.getElementById('signal-report-body');
+    if (body && !_signalReports.length) body.innerHTML = '<p class="signal-report-empty">Could not load the signal report. Reload the page to try again.</p>';
+  }
+}
+
+function toggleSignalReports() {
+  _signalReportsAll = !_signalReportsAll;
+  renderSignalReports();
+}
+
+function _signalReportBook(book) {
+  const rupees = (value) => (Number(value) > 0 ? '₹' + Number(value).toFixed(2) : 'no price');
+  const name = escapeHtml(book.name) + (book.broker ? ` · ${escapeHtml(book.broker)}` : '');
+  const picks = (book.legs || []).map((leg) =>
+    `<strong>${escapeHtml(leg.strike)} ${escapeHtml(leg.option_type)} @ ${rupees(leg.price)}</strong>`).join('<br>');
+  const fills = (book.legs || []).filter((leg) => Number(leg.fill) > 0).map((leg) => rupees(leg.fill)).join(', ');
+  const status = escapeHtml(book.status) + (fills ? ` @ ${fills}` : '');
+  const why = book.reason && book.status !== 'bought' ? `<small>${escapeHtml(book.reason)}</small>` : '';
+  return `<div class="signal-report-book">${picks}<span>${name}: ${status}</span>${why}</div>`;
+}
+
+function renderSignalReports() {
+  const body = document.getElementById('signal-report-body');
+  const more = document.getElementById('signal-report-more');
+  if (!body || !more) return;
+  more.hidden = _signalReports.length <= _SIGNAL_REPORT_FEW;
+  more.textContent = _signalReportsAll ? 'Show latest 5' : `Show all ${_signalReports.length}`;
+  if (!_signalReports.length) {
+    body.innerHTML = '<p class="signal-report-empty">No entry signal yet. The next one will show here.</p>';
+    return;
+  }
+  const words = { match: ['Yes', 'is-match'], differ: ['No', 'is-differ'], missing: ['Cannot compare', 'is-missing'] };
+  const rows = (_signalReportsAll ? _signalReports : _signalReports.slice(0, _SIGNAL_REPORT_FEW)).map((r) => {
+    const side = (mode) => (r.books || []).filter((b) => b.mode === mode).map(_signalReportBook).join('') || '<span class="signal-report-none">No book running</span>';
+    const [word, tone] = words[r.match] || words.missing;
+    const refused = (r.refused || []).map((x) =>
+      `<div>${escapeHtml(x.at)} ${escapeHtml(x.mode)} ${escapeHtml(x.name)}: ${escapeHtml(x.why)}</div>`).join('');
+    return `<tr>
+      <td data-label="Signal"><strong>${escapeHtml(r.time)}</strong><br>${escapeHtml(r.date)}<br>${escapeHtml(r.side)}</td>
+      <td data-label="Live">${side('live')}</td>
+      <td data-label="Paper">${side('paper')}</td>
+      <td data-label="Match"><span class="signal-report-match ${tone}">${word}</span><br>${escapeHtml(r.match_text)}</td>
+      <td data-label="Refused by Dhan">${refused || 'None'}</td>
+    </tr>`;
+  }).join('');
+  body.innerHTML = `<table class="signal-report-table"><thead><tr><th>Signal</th><th>Live</th><th>Paper</th><th>Match</th><th>Refused by Dhan</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
 function startLiveMonitor() {
+  loadSignalReports();
   loadLiveMonitor();
   if (liveMonitorInterval) clearInterval(liveMonitorInterval);
   liveMonitorInterval = setInterval(() => {
@@ -24452,6 +24515,7 @@ function handleWSMessage(msg) {
   if (msg.event === 'engine_status') {
     updateKillSwitchVisibility();
   }
+  if (msg.type === 'signal_report') loadSignalReports();
   // The CE/PE books' open legs, priced every 250 ms (see _paintEngineLegs).
   if (msg.type === 'status') _paintEngineLegs(msg.engine_legs || []);
   // Scalp status pushed from WS every 250ms — skip HTTP poll

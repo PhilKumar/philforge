@@ -119,6 +119,7 @@ from broker.dhan import (
     strike_text,
 )
 from cascade_costs import calculate_nifty_option_round_costs
+from engine import signal_report
 from engine.backtest import DEFAULT_ENTRY_CONDITIONS, DEFAULT_EXIT_CONDITIONS, get_strike_step, run_backtest
 from engine.candle_ladder import (
     LADDER_DEPTH,
@@ -23401,6 +23402,47 @@ async def paper_status(request: Request, run_id: str = ""):
         pass
 
     return status
+
+
+# ── Signal report: live's strike against paper's, after every entry signal ──
+# Phil, 2026-12-30. The rounds are kept by engine/signal_report.py; this stores
+# them for the Live page and words them for Telegram.
+_signal_report_lock = asyncio.Lock()
+
+
+def _signal_report_key(user_id: int) -> str:
+    return f"signal_reports:{int(user_id)}"
+
+
+async def _load_signal_reports(user_id: int) -> list:
+    try:
+        reports = json.loads(await _db_mod.get_app_state(_signal_report_key(user_id)) or "[]")
+    except Exception:
+        return []
+    return reports if isinstance(reports, list) else []
+
+
+def _signal_report_books(user_id: int) -> list:
+    books = [("live", e) for e in _registry_bucket(live_engines, user_id).values()]
+    books += [("paper", e) for e in _registry_bucket(paper_engines, user_id).values()]
+    return [(mode, e) for mode, e in books if e.running]
+
+
+async def _publish_signal_report(user_id: int, report: dict) -> None:
+    title, body, level = signal_report.message(report)
+    alerter.alert(title, body, level=level)  # first: a failed save must not cost the message
+    async with _signal_report_lock:
+        reports = signal_report.keep(await _load_signal_reports(user_id), report)
+        await _db_mod.set_app_state(_signal_report_key(user_id), json.dumps(reports))
+    await _broadcast_user_ws_json(user_id, {"type": "signal_report"})
+
+
+signal_report.configure(_publish_signal_report, _signal_report_books)
+
+
+@app.get("/api/engines/signal-reports")
+async def engine_signal_reports(request: Request):
+    return {"reports": await _load_signal_reports(_request_user_id(request))}
 
 
 # ── Combined Engines Status (Multi-Strategy Monitor) ─────────────

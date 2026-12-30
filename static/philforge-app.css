@@ -9392,6 +9392,41 @@ body :is(
    tiles borrow the stat-box proportions, the buttons are the page's own
    controls, and the tables inherit the Campaigns ledger contract. Colour is
    spent only where it means something -- P&L and state. */
+/* Signal report: live's strike against paper's, one row per entry signal. */
+#live-page .signal-report {
+  margin: 0 0 var(--pf-workspace-gap, 16px);
+  border: 1px solid var(--pf-workspace-line, var(--border));
+  border-radius: var(--pf-workspace-radius);
+  background: var(--card); overflow: hidden;
+}
+.signal-report header { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; padding: 14px 16px; border-bottom: 1px solid var(--border); }
+.signal-report h2 { margin: 0; font-size: 14px; font-weight: 700; color: var(--text); }
+.signal-report header p { margin: 0; flex: 1 1 260px; font-size: 12px; color: var(--muted); }
+.signal-report-body { overflow-x: auto; }
+.signal-report-empty { margin: 0; padding: 18px 16px; font-size: 13px; color: var(--muted); }
+#live-page .signal-report-table { width: 100%; min-width: 860px; border-collapse: collapse; table-layout: fixed; }
+.signal-report-table th:first-child { width: 124px; }
+#signal-report-more[hidden] { display: none; }
+#live-page .signal-report-table :is(th, td) { padding: 10px 16px; text-align: left; vertical-align: top; white-space: normal; }
+#live-page .signal-report-table td { font-size: 12px; line-height: 1.5; border-bottom: 1px solid var(--border); }
+#live-page .signal-report-table tr:last-child td { border-bottom: 0; }
+.signal-report-book + .signal-report-book { margin-top: 8px; }
+.signal-report-book :is(span, small) { display: block; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.signal-report-none { color: var(--muted); }
+.signal-report-match { font-weight: 700; }
+.signal-report-match.is-match { color: var(--success); }
+.signal-report-match.is-differ { color: var(--danger); }
+.signal-report-match.is-missing { color: #f59e0b; }
+[data-theme="light"] .signal-report-match.is-missing { color: #b45309; }
+@media (max-width: 760px) {
+  #live-page .signal-report-table { min-width: 0; }
+  #live-page .signal-report-table thead { display: none; }
+  #live-page .signal-report-table, #live-page .signal-report-table :is(tbody, tr, td) { display: block; }
+  #live-page .signal-report-table tr { padding: 8px 0; border-bottom: 1px solid var(--border); }
+  #live-page .signal-report-table td { padding: 5px 16px; border: 0; }
+  #live-page .signal-report-table td::before { content: attr(data-label); display: block; font-size: 10px; font-weight: 700; color: var(--muted); }
+}
+
 /* ONE rounded panel, on the hero's own 28px gutter.  Before this the tab bar,
    the run header, the rule strip and the tiles were four square full-bleed
    strips running edge to edge while the cards inside them sat inset — the page

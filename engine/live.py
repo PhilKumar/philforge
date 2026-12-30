@@ -117,6 +117,7 @@ def statutory_round_charges(*, entry_premium, exit_premium, quantity, lots, opti
         return 0.0
 
 
+from engine import signal_report
 from engine.indicators import (
     DAILY_AVERAGE_PERIODS,
     LIVE_CONTEXT_ROWS,
@@ -2945,6 +2946,7 @@ class LiveEngine:
                                     "retry_at": None,
                                 }
                                 self._entry_signal_pending = True
+                                signal_report.signalled(self, "live", strategy_candle_time)
                                 self._tell_paper(live_signalled)
                                 self._signal_candle = {
                                     "Signal_Candle_Open": float(latest_row["open"]),
@@ -3175,6 +3177,7 @@ class LiveEngine:
 
     def _clear_pending_order(self):
         """Clear pending order state."""
+        signal_report.dropped(self)
         self._tell_paper(live_finished)
         self._pending_order = None
         self._entry_signal_pending = False
@@ -3211,7 +3214,9 @@ class LiveEngine:
         self._tell_paper(live_signalled)
         self.log_event("entry", f"🚀 Firing entry (attempt {attempt}/2) at {_now_ist().strftime('%H:%M:%S.%f')[:12]}")
 
+        signal_report.entering(self)
         await self._enter_trade(row, callback)
+        signal_report.tried(self, last=attempt >= 2 or self._entry_retry_blocked or not self._pending_order)
 
         if self.in_trade:
             # Success — mark candle as processed
@@ -3503,6 +3508,7 @@ class LiveEngine:
                             "retry_at": None,
                         }
                         self._entry_signal_pending = True
+                        signal_report.signalled(self, "live", signal_candle_time)
                         self._tell_paper(live_signalled)
                         self._signal_candle = {
                             "Signal_Candle_Open": float(latest_row["open"]),
@@ -3776,6 +3782,9 @@ class LiveEngine:
                 strike = self._calculate_strike(leg, entry_spot, strike_step)
 
             leg_plans.append((i, leg, strike, scanned_premium, quantity, opt_type, txn_type, lots, expiry, lot_size))
+            signal_report.picked(
+                self, i + 1, leg, strike=strike, option_type=opt_type, expiry=expiry, price=scanned_premium
+            )
 
         self._entry_phase_s["strike"] = _perf() - _phase_t0
         _phase_t0 = _perf()

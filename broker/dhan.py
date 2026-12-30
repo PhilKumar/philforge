@@ -27,6 +27,7 @@ from urllib3.util import connection as urllib3_connection
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import config
+from engine.signal_report import price_refused
 
 # ══════════════════════════════════════════════════════════════
 #  Token Auto-Refresh on DH-906 "Invalid Token"
@@ -3261,10 +3262,13 @@ class DhanClient:
                 )
                 break
             except Exception as exc:
+                price_refused(exc)  # for the signal report; every refusal, also one a retry mends
                 if "Dhan API 429" not in str(exc) or attempt == _MF_PRICE_ATTEMPTS:
                     raise
         if resp.status_code != 200:
-            raise Exception(f"LTP fetch failed: {resp.text}")
+            refusal = Exception(f"LTP fetch failed: {resp.text}")
+            price_refused(refusal)
+            raise refusal
         return resp.json().get("data", {})
 
     async def async_get_ltp_prices(
@@ -3315,6 +3319,7 @@ class DhanClient:
         if inflight is not None:
             shared, failure = await asyncio.shield(inflight)
             if failure is not None:
+                price_refused(failure)
                 raise failure
             for sid in missing:
                 hit = _api_cache.get(f"ltp1:{exchange_segment}:{sid}")

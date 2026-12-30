@@ -109,6 +109,7 @@ async function installOfflineE2E(page: Page) {
     else if (path.startsWith('/api/published-runs/')) await route.fulfill({ json: { status: 'error', message: 'E2E offline published run mock' } });
     else if (path.startsWith('/api/runs/')) await route.fulfill({ json: { status: 'error', message: 'E2E offline run mock' } });
     else if (path === '/api/engines/all') await route.fulfill({ json: { engines: [] } });
+    else if (path === '/api/engines/signal-reports') await route.fulfill({ json: { reports: [] } });
     else if (path === '/api/expiry-dates') await route.fulfill({ json: { status: 'ok', nifty: '2026-05-07', banknifty: '2026-05-28', sensex: '2026-05-01' } });
     else if (path.startsWith('/api/expiry-list/')) await route.fulfill({ json: { status: 'ok', expiries: ['2026-05-07', '2026-05-14'] } });
     else if (path === '/api/option-ltp') await route.fulfill({ json: { status: 'ok', ltp: 110.5 } });

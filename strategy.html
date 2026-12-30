@@ -1353,6 +1353,16 @@
     </div>
   </section>
 
+  <!-- Live's strike against paper's, one row per entry signal (Phil, 2026-12-30). -->
+  <section class="signal-report" aria-labelledby="signal-report-title">
+    <header>
+      <h2 id="signal-report-title">Signal report</h2>
+      <p>After every entry signal: what live picked, what paper picked, and whether they match. Times are IST.</p>
+      <button type="button" class="cascade-options-control" id="signal-report-more" onclick="toggleSignalReports()" hidden></button>
+    </header>
+    <div id="signal-report-body" class="signal-report-body"></div>
+  </section>
+
   <!-- The desk is ONE rounded panel on the hero's own 28px gutter, not a
        stack of full-bleed strips: tab bar, run header, conditions, tiles and
        body all live inside it, the way every other shell on the site reads. -->
