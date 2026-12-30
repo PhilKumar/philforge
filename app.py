@@ -15748,6 +15748,42 @@ _GAP_CARRY_AUTO_HEALTHY_STATES = frozenset(
 )
 
 
+async def _gap_carry_retire_idle_live(uid: int, setting: dict, runtime, now: datetime) -> bool:
+    """Auto is not on LIVE: end a LIVE run left waiting from when it was.
+
+    Phil, 2026-12-30, after switching Auto to paper: "It automatically flips
+    back to LIVE". The switch had saved. A live run Auto started on 20-Nov was
+    still waiting for its signal, still able to buy with real money at 15:10,
+    and the page shows the mode of whatever is running.
+
+    One holding a contract is never touched: it has a sale to make. No run he
+    started by hand is lost here: while Auto is on, the page's Live switch IS
+    Auto's, and with Auto off this runs only at the moment of switching off.
+    """
+    if runtime is None or str(setting.get("mode") or "").lower() == "live":
+        return False
+    engine = runtime.engine
+    if (
+        getattr(engine, "executor", None) is None
+        or engine.has_open_position
+        or getattr(engine, "frozen_reason", None)
+        or engine.status in _GAP_CARRY_TERMINAL
+    ):
+        return False
+    # The run may be placing its order in this very minute. The next tick looks again.
+    entry_at = _gap_carry_clock(_GAP_CARRY_AUTO_RULE["entry_time"], label="Entry time")
+    into_entry = (now - datetime.combine(now.date(), entry_at, tzinfo=now.tzinfo)).total_seconds()
+    if 0 <= into_entry < 90:
+        return False
+    runtime.running = False
+    if runtime.task is not None:
+        runtime.task.cancel()
+    engine.kill_and_close(0.0)  # holds nothing, so this only ends it: no order
+    await _save_gap_carry_open_state(uid, force=True)
+    _logger.info("[GAP AUTO] ended an idle LIVE run for user %s: Auto is not set to LIVE", uid)
+    return True
+
+
 async def _gap_carry_auto_step(user, setting: dict, *, now: datetime | None = None) -> str:
     """One tick of the unattended rule. The EXIT is checked before the entry."""
     now = now or datetime.now(IST)
@@ -15785,6 +15821,8 @@ async def _gap_carry_auto_step(user, setting: dict, *, now: datetime | None = No
         _gap_carry_engines.pop(uid, None)
         await _save_gap_carry_open_state(uid, force=True)
         _logger.info("[GAP AUTO] retired an idle paper campaign for user %s: Auto is set to LIVE", uid)
+        runtime = None
+    if await _gap_carry_retire_idle_live(uid, setting, runtime, now):
         runtime = None
 
     # ── the exit, first and late-tolerant ──
@@ -16506,6 +16544,7 @@ async def gap_carry_auto(payload: GapCarryAutoPayload, request: Request):
         setting.pop("last_error", None)
         setting.pop("skipped_day", None)
     await _save_gap_carry_auto(user_id)
+    await _gap_carry_retire_idle_live(int(user_id), setting, _gap_carry_engines.get(int(user_id)), datetime.now(IST))
     return {"status": "ok", "auto": _gap_carry_auto_public(setting)}
 
 
