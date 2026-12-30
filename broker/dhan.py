@@ -464,6 +464,7 @@ async def _async_request_with_retry(
     allow_token_refresh: bool = True,
     refresh_token_func: Optional[Callable[[], str | None]] = None,
     retry_safe: bool = True,
+    retry_429: bool = True,
 ) -> httpx.Response:
     """
     Async HTTP request with exponential backoff on transient failures.
@@ -511,6 +512,8 @@ async def _async_request_with_retry(
                 return resp
             last_exc = Exception(f"Dhan API {resp.status_code}: {resp.text[:200]}")
             _dhan_log.warning(f"[DHAN-ASYNC] {method} {url} → {resp.status_code} (attempt {attempt + 1}/{attempts})")
+            if resp.status_code == 429 and not retry_429:
+                raise last_exc  # the caller waits its turn before asking again
         except (httpx.ConnectError, httpx.ReadTimeout, httpx.WriteTimeout) as e:
             last_exc = e
             _dhan_log.warning(f"[DHAN-ASYNC] {method} {url} network error (attempt {attempt + 1}/{attempts}): {e}")
@@ -596,17 +599,56 @@ _mf_lock = threading.Lock()
 _MF_FLOOR_INTERVAL: float = 1.0
 
 
-def _throttle_marketfeed():
-    """Space marketfeed REST calls process-wide: 1s while a live scalp trade is
-    open (Dhan's own cadence for order-adjacent data), a 0.3s floor otherwise."""
+# AN ENTRY GOES TO THE FRONT. Every quote but the strike scan waited its turn
+# here; the scan went straight out over the async client, landed in the same
+# second as the header ticker or a monitor, and was the one Dhan refused. On
+# 22-Oct, 19-Nov, 27-Nov, 17-Dec and 24-Dec-2026 that cost the PE book its
+# entry candle. While a scan is waiting, no other caller may take the slot.
+_mf_priority_waiting: int = 0
+_MF_PRICE_ATTEMPTS: int = 4  # one a second: a refused scan is over in ~4s
+
+
+def _take_marketfeed_slot(priority: bool = False) -> float:
+    """0.0 when this caller may send now (the slot is taken), else the seconds
+    to wait before asking again. Never sleeps, so the event loop may call it."""
     global _mf_last_call
     interval = _MF_MIN_INTERVAL if _mf_throttle_enabled else _MF_FLOOR_INTERVAL
     with _mf_lock:
+        if not priority and _mf_priority_waiting > 0:
+            return 0.05
         now = _time.monotonic()
         wait = interval - (now - _mf_last_call)
         if wait > 0:
-            _time.sleep(wait)
-        _mf_last_call = _time.monotonic()
+            return wait
+        _mf_last_call = now
+        return 0.0
+
+
+def _throttle_marketfeed():
+    """Space marketfeed REST calls process-wide, one a second (Dhan's limit)."""
+    while True:
+        wait = _take_marketfeed_slot()
+        if wait <= 0:
+            return
+        _time.sleep(wait)
+
+
+async def _throttle_marketfeed_async(priority: bool = False) -> None:
+    """The same queue for the async client, without holding up the event loop."""
+    global _mf_priority_waiting
+    if priority:
+        with _mf_lock:
+            _mf_priority_waiting += 1
+    try:
+        while True:
+            wait = _take_marketfeed_slot(priority)
+            if wait <= 0:
+                return
+            await asyncio.sleep(wait)
+    finally:
+        if priority:
+            with _mf_lock:
+                _mf_priority_waiting -= 1
 
 
 # ── The charts endpoints: paced, and briefly cached ──────────────────────────
@@ -3198,18 +3240,26 @@ class DhanClient:
             "BSE_FNO": int_ids if exchange_segment == "BSE_FNO" else [],
             "IDX_I": int_ids if exchange_segment == "IDX_I" else [],
         }
-        resp = await _async_request_with_retry(
-            "POST",
-            f"{self.base_url}/v2/marketfeed/ltp",
-            headers=self.headers,
-            # One retry, not two: a quote refused once is better failed fast than
-            # held on a sleeping worker thread (see _MF_FLOOR_INTERVAL).
-            max_retries=2,
-            json_data=payload,
-            timeout=10.0,
-            allow_token_refresh=self._allow_token_refresh,
-            refresh_token_func=self.refresh_access_token,
-        )
+        # Each attempt takes its own turn in the one-a-second queue. Retrying
+        # 0.3s after a 429 only asked again inside the second that refused it.
+        for attempt in range(1, _MF_PRICE_ATTEMPTS + 1):
+            await _throttle_marketfeed_async(priority=True)
+            try:
+                resp = await _async_request_with_retry(
+                    "POST",
+                    f"{self.base_url}/v2/marketfeed/ltp",
+                    headers=self.headers,
+                    max_retries=2,
+                    retry_429=False,
+                    json_data=payload,
+                    timeout=10.0,
+                    allow_token_refresh=self._allow_token_refresh,
+                    refresh_token_func=self.refresh_access_token,
+                )
+                break
+            except Exception as exc:
+                if "Dhan API 429" not in str(exc) or attempt == _MF_PRICE_ATTEMPTS:
+                    raise
         if resp.status_code != 200:
             raise Exception(f"LTP fetch failed: {resp.text}")
         return resp.json().get("data", {})

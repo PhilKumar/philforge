@@ -2440,11 +2440,25 @@ class PaperTradingEngine:
         # through here means paper's answer IS live's answer.
         live_ltps = {}  # strike -> ltp
         if sec_id_map:
-            try:
-                prices = await self.dhan.async_get_ltp_prices(list(sec_id_map.values()), exchange_segment=exchange_seg)
-                live_ltps = {s: prices[sid] for s, sid in sec_id_map.items() if sid in prices}
-            except Exception as e:
-                self.log_event("warning", f"Batch LTP fetch failed: {e}, using estimates")
+            # ASK TWICE, as live does. Paper asked once and gave the candle up,
+            # so one refusal at 09:20 meant buying at 09:25 or later -- a
+            # different trade from the one the rule took.
+            for attempt in (1, 2):
+                fetch_error = None
+                try:
+                    prices = await self.dhan.async_get_ltp_prices(
+                        list(sec_id_map.values()), exchange_segment=exchange_seg
+                    )
+                    live_ltps = {s: prices[sid] for s, sid in sec_id_map.items() if sid in prices}
+                    if live_ltps:
+                        break
+                except Exception as e:  # noqa: BLE001 - reported below, never raised at the caller
+                    fetch_error = e
+                if attempt == 1:
+                    self.log_event("warning", f"LTP fetch gave nothing ({fetch_error or 'empty'}), retrying once")
+                    await asyncio.sleep(0.4)
+            if fetch_error is not None and not live_ltps:
+                self.log_event("warning", f"Batch LTP fetch failed: {fetch_error}")
 
         # ── 3. Build full candidates list ──────────────────────────────────
         candidates = []  # (strike, premium, source)
