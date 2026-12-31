@@ -51,12 +51,17 @@
   // the month's on D and the year's on W: the "Auto" of Phil's own script.
   var SPAN = { day: { note: 'Daily pivots', letter: 'D' }, week: { note: 'Weekly pivots', letter: 'W' }, month: { note: 'Monthly pivots', letter: 'M' }, quarter: { note: 'Quarterly pivots', letter: 'Q' }, year: { note: 'Yearly pivots', letter: 'Y' } };
   var LEVEL_SETS = ['cpr', 'pivots', 'mids', 'pd']; // these four share one period
-  // Every line a study draws: [key, name, colour, width, dash]; a colour of
-  // null is the candles' own. What the viewer changes is kept over these.
+  // Every line a study draws: [key, name, colour, width, dash, off at first]; a
+  // colour of null is the candles' own. What the viewer changes is kept over these.
   var DASHES = [[], [6, 4], [2, 3]], DASH_NAMES = ['Solid', 'Dashed', 'Dotted'];
   var WIDTHS = [[1, 'Thin'], [1.6, 'Normal'], [2.4, 'Thick'], [3.6, 'Extra thick']];
   function rows(color, keys, width, dash) { return keys.map(function (k) { return [k, k, color, width, dash]; }); }
+  var CHART = { id: 'chart', name: 'Chart settings' };
   var LOOKS = {
+    // The chart itself. Phil, 2026-12-31: "remove the grid in the BG and I want
+    // to add the session break with customizable settings of the chart".
+    chart: [['session', 'Session breaks', '#7c8799', 1, 1], ['across', 'Grid across', '#7c8799', 1, 0, true], ['down_grid', 'Grid down', '#7c8799', 1, 0, true],
+      ['up', 'Up candles', null], ['down', 'Down candles', null]],
     cpr: [['TC', 'TC', BLUE, 1.1], ['P', 'Pivot (P)', PIVOT, 1.1], ['BC', 'BC', BLUE, 1.1]],
     pivots: rows(RED, ['R1', 'R2', 'R3', 'R4', 'R5'], 1.1).concat(rows(GREEN, ['S1', 'S2', 'S3', 'S4', 'S5'], 1.1)),
     mids: rows(RED, ['R0.5', 'R1.5', 'R2.5', 'R3.5'], 0.9, 2).concat(rows(GREEN, ['S0.5', 'S1.5', 'S2.5', 'S3.5'], 0.9, 2)),
@@ -137,10 +142,12 @@
   function shown(id) { return !!state.on[id] && (state.hide[id] || []).indexOf(state.tf) < 0; }
   function look(id, k) {
     var base = LOOKS[id].find(function (row) { return row[0] === k; }), own = (state.style[id] || {})[k] || {};
-    return { color: own.color || base[2], width: own.width || base[3], dash: DASHES[own.dash != null ? own.dash : base[4] || 0], show: own.show !== false };
+    return { color: own.color || base[2], width: own.width || base[3], dash: DASHES[own.dash != null ? own.dash : base[4] || 0], show: own.show != null ? own.show : !base[5] };
   }
   function nextOf(d) { return state.piv.next ? d.next_session : null; }
-  function barInk(id, up) { var l = look(id, up ? 'up' : 'down'), PAL = _pfChartPalette(); return l.show ? l.color || (up ? PAL.up : PAL.down) : null; }
+  function candleInk(up) { var PAL = _pfChartPalette(); return look('chart', up ? 'up' : 'down').color || (up ? PAL.up : PAL.down); }
+  function barInk(id, up) { var l = look(id, up ? 'up' : 'down'); return l.show ? l.color || candleInk(up) : null; }
+  function studyOf(id) { return id === 'chart' ? CHART : STUDIES.find(function (s) { return s.id === id; }); }
   function studyId(id) { var s = STUDIES.find(function (x) { return x.id === id; }); return [s.key].concat(state.set[id] || []).join('_'); }
   function studyIds() {
     var out = [];
@@ -271,6 +278,7 @@
     d.indicators = shown('st') && Array.isArray(d.supertrend) && d.supertrend.length ? { supertrend: d.supertrend, atr_period: state.stPeriod, multiplier: state.stMult, up: look('st', 'up'), down: look('st', 'down') } : null;
     if (next) { d.future_bars = next.future_bars; d.future_gap = next.future_gap; d.future_t0 = next.future_t0; }
     else { d.future_bars = 6; delete d.future_gap; delete d.future_t0; }
+    d.candle_colors = { up: candleInk(true), down: candleInk(false) };
     d.entries = []; d.exits = [];
     d.fit_bars = narrow ? Math.round(FIT_BARS[d.timeframe] * 0.45) : FIT_BARS[d.timeframe];
     d.fit_pad = 0.22; d.hide_gaps = byDay(d.timeframe);
@@ -319,11 +327,17 @@
   function drawAxes(c, p, PAL) {
     var ctx = c.ctx, v = c.viewport, bars = data.candles, count = 0, right = p.padL + p.plotW, floor = p.rsiH ? p.rsiTop + p.rsiH : p.padT + p.plotH;
     var step = priceStep(v.pMax - v.pMin, p.plotH / 56), digits = step < 1 ? 2 : 0;
+    var across = look('chart', 'across'), down = look('chart', 'down_grid'), session = look('chart', 'session'), breaks = 0, grid = 0;
+    function rule(l, faint, x1, y1, x2, y2) {
+      ctx.save();
+      ctx.strokeStyle = l.color; ctx.lineWidth = l.width; ctx.setLineDash(l.dash); ctx.globalAlpha = faint;
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+      ctx.restore();
+    }
     ctx.save();
-    ctx.lineWidth = 1; ctx.strokeStyle = PAL.grid;
     for (var price = Math.ceil(v.pMin / step) * step; price <= v.pMax; price += step) {
       var y = p.yOf(price);
-      ctx.beginPath(); ctx.moveTo(p.padL, y); ctx.lineTo(right, y); ctx.stroke();
+      if (across.show) { rule(across, 0.3, p.padL, y, right, y); grid++; }
       text(ctx, price.toLocaleString('en-IN', { minimumFractionDigits: digits, maximumFractionDigits: 2 }), right + 8, y, PAL.axis);
       count++;
     }
@@ -333,7 +347,7 @@
       var x = p.xOf(bars[i].t);
       if (x < p.padL + 18 || x > right - 18 || used.some(function (u) { return Math.abs(u - x) < room; })) return;
       used.push(x);
-      ctx.beginPath(); ctx.moveTo(x, p.padT); ctx.lineTo(x, floor); ctx.stroke();
+      if (down.show) { rule(down, 0.3, x, p.padT, x, floor); grid++; }
       text(ctx, label, x, floor + 15, strong ? PAL.avg : PAL.axis, 'center', (strong ? '700 ' : '') + '11px "JetBrains Mono", monospace');
       count++;
     }
@@ -358,6 +372,16 @@
         if ((d.getUTCHours() * 60 + d.getUTCMinutes()) % every === 0) tick(i, d.toISOString().slice(11, 16), false, 56);
       }
     }
+    // Where one day ends and the next begins, halfway between their bars. Zoomed
+    // so far out that they would run together, some are left out.
+    if (!daily && session.show) {
+      var seen = -Infinity, half = (p.xOf(bars[1 % bars.length].t) - p.xOf(bars[0].t)) / 2;
+      var day = function (x) { if (x < p.padL + 1 || x > right - 1 || x - seen < 8) return; seen = x; breaks++; rule(session, 0.75, x, p.padT, x, floor); };
+      for (i = from; i <= Math.min(bars.length - 1, to + 1); i++) if (pfChartIstDay(bars[i].t) !== pfChartIstDay(bars[i - 1].t)) day(p.xOf(bars[i].t) - half);
+      if (nextOf(data)) day(p.xOf(nextOf(data).start) - half);
+    }
+    c.marketAxes = { breaks: breaks, grid: grid }; // read by the browser test
+    ctx.lineWidth = 1; ctx.strokeStyle = PAL.grid;
     ctx.beginPath(); ctx.moveTo(right + 0.5, 0); ctx.lineTo(right + 0.5, floor); ctx.lineTo(p.padL, floor + 0.5); ctx.stroke();
     ctx.restore();
     return count;
@@ -420,7 +444,7 @@
       text(ctx, buy ? 'Buy' : 'Sell', x, mid + 0.5, inkOn(fill), 'center', '600 11px Outfit, sans-serif');
     });
     // The last price, across to its tag.
-    var lastY = p.yOf(last.c), color = last.c >= last.o ? PAL.up : PAL.down;
+    var lastY = p.yOf(last.c), color = candleInk(last.c >= last.o);
     ctx.strokeStyle = color; ctx.setLineDash([1, 3]); ctx.beginPath(); ctx.moveTo(p.padL, lastY); ctx.lineTo(right, lastY); ctx.stroke();
     ctx.restore();
 
@@ -838,7 +862,7 @@
     if (on && (s.key || s.list || s.cpr)) fetchChart(false);
   }
   function gear(id) {
-    var b = el('button', 'mc-gear'), name = STUDIES.find(function (s) { return s.id === id; }).name;
+    var b = el('button', 'mc-gear'), name = studyOf(id).name;
     b.type = 'button'; b.dataset.gear = id; b.title = 'Settings'; b.setAttribute('aria-label', name + ' settings');
     b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.6"/><circle cx="8" cy="17" r="2.6"/></svg>';
     return b;
@@ -846,6 +870,7 @@
   function buildIndicators() {
     var box = $('mc-ind');
     function heading(words) { box.append(el('div', 'mc-pop-head', words)); }
+    var chart = el('button', 'mc-pop-chart', CHART.name); chart.type = 'button'; chart.dataset.gear = 'chart'; box.append(chart);
     heading('On the chart');
     STUDIES.forEach(function (s) {
       if (s.id === 'vol') heading('Under the chart');
@@ -876,10 +901,10 @@
   function renumbered() { keep(); paintIndicators(); redress(); fetchChart(false); }
   function hasInputs(s) { return !!(s.list || s.id === 'st' || (s.set && s.set.length) || LEVEL_SETS.indexOf(s.id) >= 0); }
   function openSettings(id) {
-    var s = STUDIES.find(function (x) { return x.id === id; });
+    var s = studyOf(id);
     openPop(false);
     editing = { id: id, tab: hasInputs(s) ? 'Inputs' : 'Style', before: settingsNow() };
-    if (!state.on[id]) turn(id, true); // settings for something on the chart
+    if (s !== CHART && !state.on[id]) turn(id, true); // settings for something on the chart
     paintSettings();
     if (!$('mc-settings').open) $('mc-settings').showModal();
   }
@@ -902,13 +927,14 @@
     paintSettings(); renumbered();
   }
   function paintSettings() {
-    var s = STUDIES.find(function (x) { return x.id === editing.id; }), body = $('mc-settings-body');
+    var s = studyOf(editing.id), body = $('mc-settings-body');
     $('mc-settings-name').textContent = s.name;
-    $('mc-settings-tabs').replaceChildren.apply($('mc-settings-tabs'), (hasInputs(s) ? ['Inputs'] : []).concat('Style', 'Visibility').map(function (name) {
+    $('mc-settings-tabs').replaceChildren.apply($('mc-settings-tabs'), (s === CHART ? [] : (hasInputs(s) ? ['Inputs'] : []).concat('Style', 'Visibility')).map(function (name) {
       var b = el('button', '', name); b.type = 'button'; b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', String(name === editing.tab));
       b.onclick = function () { editing.tab = name; paintSettings(); };
       return b;
     }));
+    $('mc-settings-tabs').hidden = s === CHART;
     body.replaceChildren(); body.setAttribute('aria-label', editing.tab); body.scrollTop = 0;
     function field(name, control) { var line = el('label', 'mc-field'); line.append(el('span', '', name), control); control.setAttribute('aria-label', name); body.append(line); }
     // A number that answers for itself: out of range, it goes back.
@@ -980,7 +1006,9 @@
         ink.type = 'color'; ink.value = l.color || _pfChartPalette()[k]; ink.setAttribute('aria-label', name + ' colour');
         ink.oninput = function () { change('color', ink.value); };
         var on = tick(name, l.show, function (v) { change('show', v); });
-        on.className = ''; line.append(on, ink);
+        on.className = '';
+        if (s === CHART && !row[3]) on = el('span', 'mc-look-name', name); // a candle has a colour, never an off
+        line.append(on, ink);
         if (row[3]) {
           var near = WIDTHS.reduce(function (a, b) { return Math.abs(b[0] - l.width) < Math.abs(a[0] - l.width) ? b : a; })[0];
           line.append(pick(name + ' width', WIDTHS, near, function (v) { change('width', Number(v)); }),
@@ -988,6 +1016,7 @@
         }
         body.append(line);
       });
+      if (s === CHART) body.append(el('p', 'mc-help', 'Session breaks mark where each day starts, on 1m to 1h charts.'));
     }
 
     function times() {

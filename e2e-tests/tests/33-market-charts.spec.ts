@@ -267,6 +267,35 @@ test('each indicator has its settings, and the CPR changes with the timeframe', 
   await expect(page.locator('#mc-studies')).toContainText('ST 10,3');
 });
 
+// Phil, 2026-12-31: "remove the grid in the BG and I want to add the session
+// break with customizable settings of the chart".
+test('no grid, a line at each new day, and the chart\'s own settings', async ({ page }) => {
+  await open(page);
+  const axes = () => page.evaluate(() => {
+    const c = (window as unknown as { _pfChartCanvas: { marketAxes: { breaks: number; grid: number }; data: { candle_colors: { up: string } } } })._pfChartCanvas;
+    return { ...c.marketAxes, up: c.data.candle_colors.up };
+  });
+  expect(await axes()).toMatchObject({ breaks: 1, grid: 0 }); // two days, one break
+  await page.click('#mc-chart-set');
+  await expect(page.locator('#mc-settings-name')).toHaveText('Chart settings');
+  await page.getByLabel('Session breaks', { exact: true }).uncheck();
+  await page.getByLabel('Grid across', { exact: true }).check();
+  await page.getByLabel('Up candles colour').fill('#112233');
+  let got = await axes();
+  expect(got.breaks).toBe(0);
+  expect(got.grid).toBeGreaterThan(2);
+  expect(got.up).toBe('#112233');
+  await page.click('#mc-settings-ok');
+  await page.reload();
+  await expect(page.locator('#mc-chart canvas').first()).toBeVisible();
+  got = await axes();
+  expect(got).toMatchObject({ breaks: 0, up: '#112233' }); // kept for next time
+  await page.click('#mc-ind-btn');
+  await page.click('#mc-ind [data-gear="chart"]');
+  await page.click('#mc-settings-defaults');
+  expect(await axes()).toMatchObject({ breaks: 1, grid: 0 });
+});
+
 // Phil, 2026-12-31: "need weely chart to be added as well".
 test('the weekly chart, whose newest candle moves with the price all week', async ({ page }) => {
   const asked = await open(page, { NIFTY: 25133.5 });
