@@ -27276,6 +27276,11 @@ async def _market_chart_candles(
             candles = _frame_to_chart_candles(frame)
             if not candles:
                 raise RuntimeError("no candles came back")
+            if "volume" in frame:
+                traded = {_scalp_option_chart_timestamp(at): v for at, v in frame["volume"].items()}
+                for bar in candles:
+                    volume = float(traded.get(bar["t"]) or 0)
+                    bar["v"] = int(volume) if volume == volume else 0
         except Exception as exc:
             _logger.warning("[CHARTS PAGE] %s %s candles failed: %s", name, candle_type, str(exc)[:200])
             message = f"{spec.get('label') or name} candles did not load. Trying again in a minute."
@@ -27298,13 +27303,20 @@ async def market_chart_candles(
     ema: int = 20,
     st_period: int = 10,
     st_multiplier: float = 3.0,
+    studies: str = "",
 ):
-    """One chart of the Charts page: candles, each day's levels, the EMA and the Supertrend."""
+    """One chart of the Charts page: candles, each day's levels, the Supertrend and the `studies` asked for.
+
+    `ema` is for a page opened before `studies` existed and still up."""
     name = str(symbol or "").strip().upper()
     if not _is_scalp_underlying(name):
         raise HTTPException(status_code=422, detail="Pick an index, a commodity or an F&O stock.")
     if not (2 <= ema <= 200 and 2 <= st_period <= 100 and 0.5 <= st_multiplier <= 10):
         raise HTTPException(status_code=422, detail="EMA 2-200, Supertrend period 2-100 and multiplier 0.5-10.")
+    try:
+        wanted = _market_charts.parse_studies(studies)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     tf, candle_type, minutes, days = _market_charts.timeframe(timeframe)
     try:
         spec = await asyncio.to_thread(_ob.underlying_spec, name)
@@ -27332,6 +27344,7 @@ async def market_chart_candles(
             "flips": trend["flips"],
             "sessions": [] if tf == "1d" else _market_charts.sessions(candles, close_hm),
             "next_session": None,
+            "studies": _market_charts.study_values(candles, wanted, minutes, open_hm),
             **_market_charts.last_and_change(candles),
         }
         if tf == "1d":

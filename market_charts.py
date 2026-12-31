@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from engine.indicators import supertrend
+from engine import indicators as ind
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -132,7 +132,7 @@ def supertrend_points(candles: list[dict], period: int, multiplier: float) -> di
             "close": [float(b["c"]) for b in candles],
         }
     )
-    computed = supertrend(frame, period=period, multiplier=multiplier)
+    computed = ind.supertrend(frame, period=period, multiplier=multiplier)
     values = [float(v) for v in computed["supertrend"]]
     dirs = [1 if int(d) > 0 else -1 for d in computed["supertrend_dir"]]
     points, flips = [], []
@@ -159,6 +159,7 @@ def with_today(daily: list[dict], intraday: list[dict]) -> list[dict]:
             "h": max(b["h"] for b in bars),
             "l": min(b["l"] for b in bars),
             "c": bars[-1]["c"],
+            "v": sum(b.get("v") or 0 for b in bars),
         }
     ]
 
@@ -171,3 +172,112 @@ def last_and_change(candles: list[dict]) -> dict[str, float | None]:
     if not prev:
         return {"price": round(last, 2), "change": None, "pct": None}
     return {"price": round(last, 2), "change": round(last - prev, 2), "pct": round((last - prev) / prev * 100, 2)}
+
+
+# ── The studies ─────────────────────────────────────────────────────────────
+# Phil, 2026-12-31: "Add indicators to chart like TV ... Mainly which we use as
+# in other charts". These are the strategy builder's own indicators, by the ids
+# it writes (RSI_14, MACD_12_26_9), and each number comes from the function a
+# book reads it from.
+#
+# name -> what may follow it: (lowest, highest) for each part.
+STUDIES: dict[str, tuple[tuple[float, float], ...]] = {
+    "EMA": ((2, 200),),
+    "SMA": ((2, 200),),
+    "BB": ((2, 200), (0.5, 5)),
+    "VWAP": (),
+    "ORB": ((1, 120),),
+    "RSI": ((2, 100),),
+    "MACD": ((2, 100), (3, 200), (2, 100)),
+    "StochRSI": ((2, 100),),
+    "ADX": ((2, 100),),
+    "ATR": ((2, 100),),
+}
+MAX_STUDIES = 16
+
+
+def parse_studies(text: str) -> list[tuple[str, str, list[float]]]:
+    """[(id, name, numbers)] from "RSI_14,MACD_12_26_9"; ValueError for anything else."""
+    out = []
+    for ident in dict.fromkeys(part.strip() for part in str(text or "").split(",")):
+        if not ident:
+            continue
+        name, *rest = ident.split("_")
+        limits = STUDIES.get(name)
+        if limits is None or len(rest) != len(limits):
+            raise ValueError(f"No indicator called {ident[:40]}.")
+        numbers = [float(part) for part in rest]
+        whole = numbers[:1] if name == "BB" else numbers
+        if any(not low <= n <= high for n, (low, high) in zip(numbers, limits)) or any(n % 1 for n in whole):
+            raise ValueError(f"{ident[:40]} is out of range.")
+        if name == "MACD" and numbers[0] >= numbers[1]:
+            raise ValueError("MACD's fast length must be below its slow one.")
+        out.append((ident, name, numbers))
+    if len(out) > MAX_STUDIES:
+        raise ValueError(f"At most {MAX_STUDIES} indicators at once.")
+    return out
+
+
+def study_values(
+    candles: list[dict], wanted: list[tuple[str, str, list[float]]], minutes: int, open_hm: tuple[int, int] = (9, 15)
+) -> dict[str, dict[str, list[float | None]]]:
+    """{id: {line: [a value or None for each candle]}}.
+
+    None where there is nothing honest to draw: a warm-up bar, a VWAP with no
+    volume behind it (an index has none), an opening range the bars cannot
+    measure (15 minutes on a 1-hour chart).
+    """
+    if not wanted or not candles:
+        return {}
+    stamps = [datetime.fromtimestamp(int(b["t"]), IST).replace(tzinfo=None) for b in candles]
+    columns = {"open": "o", "high": "h", "low": "l", "close": "c"}
+    frame = pd.DataFrame(
+        {name: [float(b[key]) for b in candles] for name, key in columns.items()}, index=pd.DatetimeIndex(stamps)
+    )
+    frame["volume"] = [float(b.get("v") or 0) for b in candles]
+    close, out = frame["close"], {}
+    for ident, name, numbers in wanted:
+        n = int(numbers[0]) if numbers else 0
+        lines: dict[str, tuple[Any, int]] = {}  # line -> (its series, warm-up bars to hide)
+        if name == "EMA":
+            lines = {"line": (ind.ema(close, n), n - 1)}
+        elif name == "SMA":
+            lines = {"line": (ind.sma(close, n), 0)}
+        elif name == "BB":
+            bands = ind.bollinger_bands(close, n, numbers[1])
+            lines = {key: (bands[f"bb_{key}"], n - 1) for key in ("upper", "middle", "lower")}
+        elif name == "VWAP":
+            if minutes < 1440 and frame["volume"].any():
+                lines = {"line": (ind.vwap(frame), 0)}
+        elif name == "ORB":
+            if minutes < 1440 and n % minutes == 0:
+                opening = ind.orb(frame, window_minutes=n, market_open_str="%02d:%02d" % open_hm)
+                lines = {"high": (opening["ORB_High"], 0), "low": (opening["ORB_Low"], 0)}
+        elif name == "RSI":
+            lines = {"line": (ind.rsi(close, n), n)}
+        elif name == "MACD":
+            fast, slow, signal = (int(x) for x in numbers)
+            got = ind.macd(close, fast, slow, signal)
+            ready = slow + signal - 2
+            lines = {
+                "line": (got["macd_line"], slow - 1),
+                "signal": (got["macd_signal"], ready),
+                "histogram": (got["macd_histogram"], ready),
+            }
+        elif name == "StochRSI":
+            got = ind.stochastic_rsi(close, n)
+            lines = {"k": (got["stoch_rsi_k"], 2 * n), "d": (got["stoch_rsi_d"], 2 * n)}
+        elif name == "ADX":
+            got = ind.adx(frame, n)
+            lines = {
+                "adx": (got["ADX"], 2 * n),
+                "plus": (got["ADX_plus_di"], n),
+                "minus": (got["ADX_minus_di"], n),
+            }
+        elif name == "ATR":
+            lines = {"line": (ind.atr(frame, n), n)}
+        out[ident] = {
+            key: [None if i < skip or v != v else round(v, 4) for i, v in enumerate(series.astype(float).tolist())]
+            for key, (series, skip) in lines.items()
+        }
+    return out

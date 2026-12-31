@@ -48,9 +48,16 @@
   <nav class="mc-tools" aria-label="Drawing tools">
     <button class="mc-tool" type="button" data-tool="" title="Cross-hair" aria-label="Cross-hair"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v7M12 14v7M3 12h7M14 12h7"/></svg></button>
     <button class="mc-tool" type="button" data-tool="line" title="Trend line" aria-label="Trend line"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 17.5 17.5 6.5"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/></svg></button>
-    <button class="mc-tool" type="button" data-tool="fib" title="Fib retracement" aria-label="Fib retracement"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 10h18M3 14h18M3 19h18"/></svg></button>
+    <button class="mc-tool" type="button" data-tool="ray" title="Ray: a trend line that runs on" aria-label="Ray: a trend line that runs on"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="18" r="2"/><circle cx="12.5" cy="11.5" r="2"/><path d="m6.5 16.7 4.5-3.9M14 10.2 21 4"/></svg></button>
+    <button class="mc-tool" type="button" data-tool="hline" title="Horizontal line" aria-label="Horizontal line"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h7M14 12h7"/><circle cx="12" cy="12" r="2"/></svg></button>
+    <button class="mc-tool" type="button" data-tool="vline" title="Vertical line" aria-label="Vertical line"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5V10M12 14v7.5M8 21.5h8"/><circle cx="12" cy="12" r="2"/></svg></button>
+    <button class="mc-tool" type="button" data-tool="rect" title="Rectangle" aria-label="Rectangle"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14v10H5z"/><circle cx="5" cy="7" r="1.6"/><circle cx="19" cy="17" r="1.6"/></svg></button>
+    <button class="mc-tool" type="button" data-tool="fib" title="Fib retracement: pick a set" aria-label="Fib retracement"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 10h18M3 14h18M3 19h18"/></svg></button>
+    <button class="mc-tool" type="button" data-tool="measure" title="Measure: points, per cent, bars and time" aria-label="Measure: points, per cent, bars and time"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 16.5 16.5 3 21 7.5 7.5 21zM7 12.5l2 2M10 9.5l2.5 2.5M13 6.5l2 2"/></svg></button>
+    <button class="mc-tool" type="button" data-tool="text" title="Text" aria-label="Text"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7V5h14v2M12 5v14M9 19h6"/></svg></button>
     <button class="mc-tool" type="button" id="mc-magnet" title="Magnet: stick to the candle" aria-label="Magnet" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4v8a7 7 0 0 0 14 0V4h-4v8a3 3 0 0 1-6 0V4zM5 8h4M15 8h4"/></svg></button>
     <button class="mc-tool" type="button" id="mc-undo" title="Undo the last drawing change" aria-label="Undo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5 4 9l4 4"/><path d="M4 9h10a5 5 0 0 1 0 10h-4"/></svg></button>
+    <button class="mc-tool" type="button" id="mc-redo" title="Redo" aria-label="Redo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 5 4 4-4 4"/><path d="M20 9H10a5 5 0 0 0 0 10h4"/></svg></button>
     <button class="mc-tool" type="button" id="mc-clear" title="Clear this chart's drawings" aria-label="Clear drawings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></button>
   </nav>
 
@@ -61,6 +68,8 @@
       <div class="mc-studies" id="mc-studies"></div>
     </div>
     <div class="mc-chart" id="mc-chart"></div>
+    <div class="mc-panes" id="mc-panes"></div>
+    <div class="mc-draw-bar" id="mc-draw-bar" role="toolbar" aria-label="Selected drawing" hidden></div>
     <div class="mc-message" id="mc-message" role="status" hidden></div>
   </main>
 
@@ -72,6 +81,8 @@
 
   <footer class="mc-foot"><span id="mc-foot-note"></span><span class="mc-grow"></span><span id="mc-clock"></span></footer>
 </div>
+
+<div class="mc-fibs" id="mc-fibs" role="group" aria-label="Fib sets" hidden></div>
 
 <dialog class="mc-search" id="mc-search" aria-label="Find a symbol">
   <input id="mc-search-input" type="text" placeholder="NIFTY, CRUDEOIL, or any F&amp;O stock" autocomplete="off" spellcheck="false" aria-label="Symbol">

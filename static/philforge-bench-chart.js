@@ -661,7 +661,8 @@ function _pfChartCanvasPaintKey(d) {
     // Overlays paint too (EMA, Supertrend): without them here, a payload that
     // changed only an overlay -- the Scalp chart's ST switch -- never repainted.
     overlays: d.overlays || [],
-    drawings: d.drawings || []
+    drawings: d.drawings || [],
+    panes: d.panes || null
   });
 }
 
@@ -799,8 +800,12 @@ function _pfChartCanvasProjection(c) {
   // chosen here (c.rsiPaneH) or kept by the page (payload.rsiPaneH) holds,
   // never under 50px and never past 60% of the chart.
   var rsiWant = Number(c.rsiPaneH || (c.data && c.data.rsiPaneH) || 0);
-  var rsiH = rsi && rsi.length && fullH >= 190
-    ? (rsiWant > 0 ? Math.max(50, Math.min(fullH * 0.6, rsiWant)) : Math.min(120, fullH * 0.22)) : 0;
+  // payload.panes: the Charts page stacks several studies in this same band
+  // and draws them itself (payload.drawPanes), so the handle, the pan and the
+  // crosshair here serve them all.
+  var stack = (c.data && c.data.panes && c.data.panes.length) || 0;
+  var rsiH = ((rsi && rsi.length) || stack) && fullH >= 190
+    ? (rsiWant > 0 ? Math.max(50, Math.min(fullH * 0.6, rsiWant)) : Math.min(120 * (stack || 1), fullH * Math.min(0.22 * (stack || 1), 0.6))) : 0;
   var rsiGap = rsiH ? Math.max(10, padT * 0.5) : 0;
   var plotH = Math.max(fullH - rsiH - rsiGap, 40);
   var priceTop = padT;
@@ -1402,6 +1407,10 @@ function _pfChartCanvasRsiDivider(ctx, p, PAL, hot) {
 }
 
 function _pfChartCanvasRsiPane(c, p, PAL) {
+  if (p.rsiH && c.data && typeof c.data.drawPanes === 'function') {
+    _pfChartCanvasRsiDivider(c.ctx, p, PAL, false);
+    return c.data.drawPanes(c, p, PAL) || 0;
+  }
   var ind = (c.data || {}).indicators;
   var series = ind && ind.rsi;
   if (!series || !series.length || !p.rsiH) return 0;
@@ -1694,7 +1703,7 @@ function _pfChartCanvasDrawCrosshair(c, point) {
   var lineBottom = p.rsiH ? p.rsiTop + p.rsiH : p.padT + p.plotH;
   ctx.beginPath(); ctx.moveTo(lineX, p.padT); ctx.lineTo(lineX, lineBottom); ctx.stroke();
   ctx.setLineDash([]); ctx.globalAlpha = 1;
-  var priceText = inRsi ? Number(p.rsiAt(point.y)).toFixed(2)
+  var priceText = inRsi ? (typeof c.data.paneLabel === 'function' ? c.data.paneLabel(point.y, p) : Number(p.rsiAt(point.y)).toFixed(2))
     : Number(price).toLocaleString('en-US', { maximumFractionDigits: 2 });
   ctx.font = '9.5px monospace';
   var priceW = Math.max(ctx.measureText(priceText).width + 10, 42), timeText = _pfChartIst(Math.round(barTime)) + ' IST';
@@ -1815,6 +1824,7 @@ function _pfChartCanvasCoast(c, pxPerMs) {
 // move that end) or by its body (to move it whole), and Delete removes the
 // one selected. The page owns the list: payload.drawings is
 // [{id, kind: 'line'|'fib', a: {t, price}, b: {t, price}, levels, colors}]
+// (the Charts page also draws 'hline', 'vline', 'rect', 'measure' and 'text')
 // and payload.onDrawingsChange(list) keeps it. Arming a tool changes nothing
 // on the chart: the view stays exactly where it was.
 var _pfDrawArmed = null; // {kind, levels, colors, extra, onEnd}
@@ -1845,13 +1855,24 @@ function pfChartDrawingArmed() {
 // While a point is being placed or an end dragged, the crosshair sticks to
 // the candle as TradingView's magnet does.
 function _pfChartDrawSnapping(c) {
-  return !!(_pfDrawArmed || (c && c.drawPending) || (c && c.drag && c.drag.kind === 'draw' && c.drag.part !== 'body'));
+  var held = c && c.drag && c.drag.kind === 'draw' && c.drag.part !== 'body' ? _pfChartDrawFind(c, c.drag.id) : null;
+  var making = _pfDrawArmed || (c && c.drawPending) || held;
+  return !!making && _pfChartDrawSticks(c, making.kind);
 }
 
-function _pfChartDrawSnap(c, x, y) {
+// A trendline and a Fib always stick to the candle. The other kinds do only
+// with the magnet on: a level is often a round number no candle printed.
+function _pfChartDrawSticks(c, kind) {
+  return kind === 'line' || kind === 'fib' || !!(c && c.data && c.data.magnet);
+}
+
+// One click places these; `b` is only `a` again, so every list stays {a, b}.
+function _pfChartDrawOnePoint(kind) { return kind === 'hline' || kind === 'vline' || kind === 'text'; }
+
+function _pfChartDrawSnap(c, x, y, kind) {
   var p = c.projection;
   var idx = Math.round(p.tAt(x));
-  var magnet = _pfChartCanvasMagnet(c, idx, y);
+  var magnet = _pfChartDrawSticks(c, kind) ? _pfChartCanvasMagnet(c, idx, y) : null;
   return { t: Math.round(p.timeAt(idx)), price: magnet ? magnet.price : Math.round(p.pAt(y) * 100) / 100 };
 }
 
@@ -1876,14 +1897,69 @@ function _pfChartFibLevels(dr) {
   return (dr.levels || [0, 1]).map(function (k) { return { k: k, price: a + span * k }; });
 }
 
+function _pfChartDrawTextBox(dr, g) {
+  var words = String(dr.text || 'Text');
+  return { x: g.xa, y: g.ya - 20, w: Math.max(24, words.length * 8), h: 22, words: words };
+}
+
+// TradingView's measure: the move in points and per cent, the bars and the time.
+function _pfChartMeasureWords(c, dr) {
+  var axis = _pfChartCanvasAxisOf(c), from = Number(dr.a.price), move = Number(dr.b.price) - from;
+  var bars = Math.round(_pfChartCanvasIdxOf(axis, dr.b.t) - _pfChartCanvasIdxOf(axis, dr.a.t));
+  var mins = Math.round(Math.abs(Number(dr.b.t) - Number(dr.a.t)) / 60);
+  var time = mins >= 1440 ? Math.floor(mins / 1440) + 'd ' + Math.floor(mins % 1440 / 60) + 'h'
+    : mins >= 60 ? Math.floor(mins / 60) + 'h ' + mins % 60 + 'm' : mins + 'm';
+  var sign = move > 0 ? '+' : move < 0 ? '\u2212' : '';
+  return [sign + Math.abs(move).toFixed(2) + ' (' + sign + Math.abs(from ? move / from * 100 : 0).toFixed(2) + '%)', bars + ' bars, ' + time];
+}
+
+function _pfChartPaintMeasure(ctx, c, p, dr, g) {
+  var up = Number(dr.b.price) >= Number(dr.a.price), color = up ? '#2962ff' : '#ef3340';
+  var x = Math.min(g.xa, g.xb), y = Math.min(g.ya, g.yb), w = Math.abs(g.xb - g.xa), h = Math.abs(g.yb - g.ya);
+  ctx.fillStyle = color; ctx.globalAlpha = 0.16; ctx.fillRect(x, y, w, h); ctx.globalAlpha = 1;
+  ctx.strokeStyle = color; ctx.lineWidth = 1.2;
+  function arrow(x0, y0, x1, y1) {
+    var a = Math.atan2(y1 - y0, x1 - x0);
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1);
+    ctx.moveTo(x1 - 7 * Math.cos(a - 0.5), y1 - 7 * Math.sin(a - 0.5)); ctx.lineTo(x1, y1);
+    ctx.lineTo(x1 - 7 * Math.cos(a + 0.5), y1 - 7 * Math.sin(a + 0.5)); ctx.stroke();
+  }
+  if (h > 8) arrow(x + w / 2, g.ya, x + w / 2, g.yb);
+  if (w > 8) arrow(g.xa, y + h / 2, g.xb, y + h / 2);
+  var words = _pfChartMeasureWords(c, dr);
+  ctx.font = '600 11px monospace';
+  var bw = Math.max(ctx.measureText(words[0]).width, ctx.measureText(words[1]).width) + 16;
+  var bx = Math.max(p.padL + 2, Math.min(p.padL + p.plotW - bw - 2, x + w / 2 - bw / 2));
+  var by = up ? g.yb - 42 : g.yb + 6;
+  by = Math.max(p.padT + 2, Math.min(p.padT + p.plotH - 38, by));
+  ctx.fillStyle = color; ctx.fillRect(bx, by, bw, 36);
+  ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(words[0], bx + bw / 2, by + 11); ctx.fillText(words[1], bx + bw / 2, by + 26);
+}
+
 function _pfChartCanvasPaintDrawing(ctx, c, p, dr, selected, PAL) {
   if (!dr || !dr.a || !dr.b) return;
-  var g = _pfChartDrawGeom(p, dr);
+  var g = _pfChartDrawGeom(p, dr), ink = dr.color || _PF_DRAW_LINE;
   ctx.save();
   ctx.beginPath();
   ctx.rect(p.padL, p.padT, p.plotW, p.plotH);
   ctx.clip();
-  if (dr.kind === 'fib') {
+  if (dr.kind === 'hline' || dr.kind === 'vline') {
+    ctx.strokeStyle = ink; ctx.lineWidth = selected ? 2 : 1.4;
+    ctx.beginPath();
+    if (dr.kind === 'hline') { ctx.moveTo(p.padL, g.ya); ctx.lineTo(p.padL + p.plotW, g.ya); }
+    else { ctx.moveTo(g.xa, p.padT); ctx.lineTo(g.xa, p.padT + p.plotH); }
+    ctx.stroke();
+  } else if (dr.kind === 'rect') {
+    ctx.fillStyle = ink; ctx.globalAlpha = 0.14; ctx.fillRect(g.xa, g.ya, g.xb - g.xa, g.yb - g.ya); ctx.globalAlpha = 1;
+    ctx.strokeStyle = ink; ctx.lineWidth = 1.4; ctx.strokeRect(g.xa, g.ya, g.xb - g.xa, g.yb - g.ya);
+  } else if (dr.kind === 'measure') {
+    _pfChartPaintMeasure(ctx, c, p, dr, g);
+  } else if (dr.kind === 'text') {
+    ctx.font = '600 14px Outfit, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
+    ctx.fillStyle = ink; ctx.globalAlpha = dr.text ? 1 : 0.55;
+    ctx.fillText(_pfChartDrawTextBox(dr, g).words, g.xa, g.ya);
+  } else if (dr.kind === 'fib') {
     // Each level from the earlier pick to the right edge, labelled at its
     // left end; the two picks joined by a dashed diagonal.
     var left = Math.min(g.xa, g.xb), right = p.padL + p.plotW;
@@ -1946,6 +2022,22 @@ function _pfChartDrawHit(c, x, y) {
     var g = _pfChartDrawGeom(p, dr);
     if (Math.hypot(x - g.xa, y - g.ya) <= 7) return { id: dr.id, part: 'a' };
     if (Math.hypot(x - g.xb, y - g.yb) <= 7) return { id: dr.id, part: 'b' };
+    if (dr.kind === 'hline' || dr.kind === 'vline') {
+      if (Math.abs(dr.kind === 'hline' ? y - g.ya : x - g.xa) <= 5) return { id: dr.id, part: 'body' };
+      continue;
+    }
+    if (dr.kind === 'text') {
+      var tb = _pfChartDrawTextBox(dr, g);
+      if (x >= tb.x - 3 && x <= tb.x + tb.w && y >= tb.y && y <= tb.y + tb.h) return { id: dr.id, part: 'body' };
+      continue;
+    }
+    if (dr.kind === 'rect' || dr.kind === 'measure') {
+      // By its edges: a press inside still pans the chart.
+      var near = Math.min(_pfChartSegDist(x, y, g.xa, g.ya, g.xb, g.ya), _pfChartSegDist(x, y, g.xb, g.ya, g.xb, g.yb),
+        _pfChartSegDist(x, y, g.xb, g.yb, g.xa, g.yb), _pfChartSegDist(x, y, g.xa, g.yb, g.xa, g.ya));
+      if (near <= 5) return { id: dr.id, part: 'body' };
+      continue;
+    }
     if (_pfChartSegDist(x, y, g.xa, g.ya, g.xb, g.yb) <= 5) return { id: dr.id, part: 'body' };
     var far = _pfChartLineEnd(p, dr, g);
     if (far && _pfChartSegDist(x, y, far.fromX, far.fromY, far.x, far.y) <= 5) return { id: dr.id, part: 'body' };
@@ -1981,7 +2073,7 @@ function _pfChartDrawFinish(c) {
   if (pend && p) {
     var g = _pfChartDrawGeom(p, pend);
     // A click that never moved draws nothing.
-    if (Math.hypot(g.xa - g.xb, g.ya - g.yb) >= 4) {
+    if (_pfChartDrawOnePoint(pend.kind) || Math.hypot(g.xa - g.xb, g.ya - g.yb) >= 4) {
       var dr = { id: 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), kind: pend.kind, a: pend.a, b: pend.b };
       if (pend.levels) dr.levels = pend.levels;
       if (pend.colors) dr.colors = pend.colors;
@@ -2008,13 +2100,13 @@ function _pfChartDrawShift(c, pt, bars, dp) {
 function _pfChartDrawPointerDown(c, point, event) {
   if (!point || !c.projection) return false;
   if (c.drawPending) {
-    if (point.plot) c.drawPending.b = _pfChartDrawSnap(c, point.x, point.y);
+    if (point.plot) c.drawPending.b = _pfChartDrawSnap(c, point.x, point.y, c.drawPending.kind);
     _pfChartDrawFinish(c);
     return true;
   }
   if (!point.plot) return false;
   if (_pfDrawArmed) {
-    var at = _pfChartDrawSnap(c, point.x, point.y);
+    var at = _pfChartDrawSnap(c, point.x, point.y, _pfDrawArmed.kind);
     c.drawPending = {
       kind: _pfDrawArmed.kind, levels: _pfDrawArmed.levels, colors: _pfDrawArmed.colors, extra: _pfDrawArmed.extra,
       a: at, b: { t: at.t, price: at.price }, x: point.x, y: point.y, down: true, dragged: false
@@ -2024,6 +2116,7 @@ function _pfChartDrawPointerDown(c, point, event) {
     if (_pfDrawArmed.extra) Object.keys(_pfDrawArmed.extra).forEach(function (k) {
       if (!(k in c.drawPending)) c.drawPending[k] = _pfDrawArmed.extra[k];
     });
+    if (_pfChartDrawOnePoint(c.drawPending.kind)) { _pfChartDrawFinish(c); return true; }
     try { c.host.setPointerCapture(event.pointerId); } catch (err) {}
     _pfChartCanvasDrawCrosshair(c, point);
     return true;
@@ -2049,7 +2142,7 @@ function _pfChartDrawPointerDown(c, point, event) {
 // pointermove. True when a drawing took it.
 function _pfChartDrawPointerMove(c, point) {
   if (c.drawPending) {
-    c.drawPending.b = _pfChartDrawSnap(c, point.x, point.y);
+    c.drawPending.b = _pfChartDrawSnap(c, point.x, point.y, c.drawPending.kind);
     if (c.drawPending.down && Math.hypot(point.x - c.drawPending.x, point.y - c.drawPending.y) > 6) c.drawPending.dragged = true;
     c.host.style.cursor = 'crosshair';
     _pfChartCanvasDrawCrosshair(c, point);
@@ -2058,7 +2151,7 @@ function _pfChartDrawPointerMove(c, point) {
   if (c.drag && c.drag.kind === 'draw') {
     var drag = c.drag, dr = _pfChartDrawFind(c, drag.id), p = c.projection;
     if (!dr || !p) { c.drag = null; return true; }
-    if (drag.part === 'a' || drag.part === 'b') dr[drag.part] = _pfChartDrawSnap(c, point.x, point.y);
+    if (drag.part === 'a' || drag.part === 'b') dr[drag.part] = _pfChartDrawSnap(c, point.x, point.y, dr.kind);
     else {
       var bars = Math.round(p.tAt(point.x) - drag.startIdx), dp = p.pAt(point.y) - drag.startPrice;
       dr.a = _pfChartDrawShift(c, drag.a, bars, dp);

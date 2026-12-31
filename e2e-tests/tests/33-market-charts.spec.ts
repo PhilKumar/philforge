@@ -18,19 +18,28 @@ async function login(page: Page) {
   await page.waitForSelector('.nav-tab', { timeout: 15_000 });
 }
 
-function payload(symbol: string, tf: string) {
+// A value a candle, for each line a study has.
+const LINES: Record<string, string[]> = { BB: ['upper', 'middle', 'lower'], ORB: ['high', 'low'], MACD: ['line', 'signal', 'histogram'], StochRSI: ['k', 'd'], ADX: ['adx', 'plus', 'minus'] };
+function studies(ids: string, candles: { c: number }[]) {
+  return Object.fromEntries(ids.split(',').filter(Boolean).map((id) => {
+    const name = id.split('_')[0], onPrice = ['EMA', 'SMA', 'BB', 'VWAP', 'ORB'].includes(name);
+    return [id, Object.fromEntries((LINES[name] || ['line']).map((k, n) => [k, candles.map((b, i) => (i < 15 ? null : onPrice ? b.c - 8 + n * 6 : 40 + (i % 12) + n))]))];
+  }));
+}
+
+function payload(symbol: string, tf: string, ids = '') {
   const candles = [];
   for (const [day, bars] of [['2026-12-29', 75], ['2026-12-30', 21]] as const) {
     for (let i = 0; i < bars; i++) {
       const o = 25100 + (i % 10) * 6;
-      candles.push({ t: at(`${day}T09:15:00`) + i * 300, o, h: o + 12, l: o - 9, c: o + 5 });
+      candles.push({ t: at(`${day}T09:15:00`) + i * 300, o, h: o + 12, l: o - 9, c: o + 5, v: symbol === 'NIFTY' ? 0 : 1000 + i * 10 });
     }
   }
   const levels = { P: 25120, TC: 25125, BC: 25115, PDH: 25166, PDL: 25091, R1: 25180, S1: 25070, 'R0.5': 25150, 'S0.5': 25095 };
   return {
     status: 'ok', symbol, label: symbol === 'NIFTY' ? 'NIFTY 50' : symbol, exchange: 'NSE', timeframe: tf,
     session: { open: '09:15', close: '15:30', exchange: 'NSE' }, market_open: true, stale: false, candles, candle_source: 'dhan',
-    ema: candles.slice(19).map((b) => ({ t: b.t, price: b.c - 8 })),
+    ema: [], studies: studies(ids, candles),
     supertrend: candles.slice(10).map((b, i) => ({ t: b.t, v: i < 70 ? b.l - 20 : b.h + 20, d: i < 70 ? 1 : -1 })),
     flips: [{ t: candles[80].t, side: 'sell', price: candles[80].h + 20 }],
     sessions: [{ start: at('2026-12-30T09:15:00'), end: at('2026-12-30T15:29:00'), levels }],
@@ -43,7 +52,7 @@ async function open(page: Page, live: Record<string, number> = {}) {
   await page.route('**/api/market-charts/candles**', (route) => {
     const q = new URL(route.request().url()).searchParams;
     asked.push(q.toString());
-    return route.fulfill({ json: payload(q.get('symbol')!, q.get('timeframe')!) });
+    return route.fulfill({ json: payload(q.get('symbol')!, q.get('timeframe')!, q.get('studies')!) });
   });
   await page.route('**/api/market-charts/prices', (route) => route.fulfill({ json: { status: 'ok', prices: live, ticker: { at: 1, rows: { nifty: { price: 25105, change: 5, pct: 0.02 } } } } }));
   await page.route('**/api/scalp/underlyings', (route) => route.fulfill({ json: { status: 'ok', stocks: [{ symbol: 'RELIANCE', lot: 500 }, { symbol: 'M&M', lot: 200 }] } }));
@@ -55,10 +64,11 @@ async function open(page: Page, live: Record<string, number> = {}) {
   return asked;
 }
 
-type Chart = { data: { candles: { t: number; c: number }[]; drawings: unknown[] }; paint: { candles: number; overlays: number; ema: number }; marketTags: { tags: number; flips: number; countdown: string } };
+type Drawing = { kind: string; a: { t: number; price: number }; b: { t: number; price: number }; levels?: number[]; extend?: string; color?: string; text?: string };
+type Chart = { data: { candles: { t: number; c: number }[]; drawings: Drawing[]; panes: { id: string }[] }; paint: { candles: number; overlays: number; rsi: number; rsiPane: { h: number } | null }; marketTags: { tags: number; flips: number; countdown: string } };
 const chart = (page: Page) => page.evaluate(() => {
   const c = (window as unknown as { _pfChartCanvas: Chart })._pfChartCanvas;
-  return { last: c.data.candles[c.data.candles.length - 1], bars: c.data.candles.length, drawings: c.data.drawings.length, paint: c.paint, tags: c.marketTags };
+  return { last: c.data.candles[c.data.candles.length - 1], bars: c.data.candles.length, drawings: c.data.drawings.length, list: JSON.parse(JSON.stringify(c.data.drawings)) as Drawing[], panes: c.data.panes.map((x) => x.id), paint: c.paint, tags: c.marketTags };
 });
 
 test('it opens on NIFTY 5m with the levels, the EMA, the Supertrend and the time left', async ({ page }) => {
@@ -142,6 +152,91 @@ test('timeframe, search, a stock kept in the list, and a drawing that comes back
   expect((await chart(page)).drawings).toBe(1);
 });
 
+test('the other charts\' indicators, on the price and in panes of their own', async ({ page }) => {
+  const faults: string[] = [];
+  page.on('console', (m) => { if (/chart onDraw/.test(m.text())) faults.push(m.text()); });
+  const asked = await open(page);
+  const before = (await chart(page)).paint.overlays;
+  await page.click('#mc-ind-btn');
+  await expect(page.locator('[data-set="rsi"]')).toBeHidden();
+  for (const id of ['sma', 'bb', 'vol', 'rsi', 'macd']) await page.check(`[data-study="${id}"]`);
+  await expect.poll(() => asked[asked.length - 1]).toContain('studies=EMA_20%2CSMA_50%2CBB_20_2%2CRSI_14%2CMACD_12_26_9');
+  await expect.poll(async () => (await chart(page)).paint.overlays).toBe(before + 4);
+  let got = await chart(page);
+  expect(got.panes).toEqual(['rsi', 'macd']); // NIFTY has no volume to draw
+  expect(got.paint.rsi).toBeGreaterThan(100);
+  await expect(page.locator('#mc-studies')).toContainText('Volume: none here');
+  await expect(page.locator('[data-pane="macd"]')).toContainText('MACD 12, 26, 9');
+
+  // Its own settings, and only sane ones.
+  await page.fill('[aria-label="EMA lengths"]', '20, 50');
+  await page.press('[aria-label="EMA lengths"]', 'Enter');
+  await expect.poll(() => asked[asked.length - 1]).toContain('EMA_20%2CEMA_50');
+  await page.fill('[aria-label="RSI length"]', '0');
+  await page.press('[aria-label="RSI length"]', 'Enter');
+  await expect(page.locator('[aria-label="RSI length"]')).toHaveValue('14');
+  await page.keyboard.press('Escape');
+
+  await page.click('[data-off="macd"]');
+  expect((await chart(page)).panes).toEqual(['rsi']);
+  await page.locator('[data-symbol="BANKNIFTY"]').click();
+  await expect.poll(async () => (await chart(page)).panes).toEqual(['vol', 'rsi']);
+  await page.reload();
+  await expect(page.locator('#mc-chart canvas').first()).toBeVisible();
+  got = await chart(page);
+  expect(got.panes).toEqual(['vol', 'rsi']); // kept for next time
+  expect(faults).toEqual([]);
+});
+
+test('the drawing tools: each one draws, and undo and redo step through them', async ({ page }) => {
+  await open(page);
+  const box = (await page.locator('#mc-chart').boundingBox())!;
+  const drag = async (x1: number, y1: number, x2: number, y2: number) => {
+    await page.mouse.move(box.x + x1, box.y + y1); await page.mouse.down();
+    await page.mouse.move(box.x + x2, box.y + y2, { steps: 4 }); await page.mouse.up();
+  };
+  const kinds = async () => (await chart(page)).list.map((d) => d.kind);
+  await page.click('[data-tool="ray"]'); await drag(200, 420, 300, 380);
+  expect((await chart(page)).list[0].extend).toBe('right');
+  await page.click('[data-tool="hline"]'); await page.mouse.click(box.x + 350, box.y + 520);
+  await page.click('[data-tool="vline"]'); await page.mouse.click(box.x + 560, box.y + 560);
+  await page.click('[data-tool="rect"]'); await drag(380, 420, 460, 470);
+  await page.click('[data-tool="measure"]'); await drag(600, 480, 700, 420);
+  await page.click('[data-tool="fib"]');
+  await page.click('[data-fib="x2"]'); await drag(120, 300, 180, 280);
+  await page.click('[data-tool="text"]'); await page.mouse.click(box.x + 250, box.y + 250);
+  await expect(page.locator('#mc-draw-bar input')).toBeFocused();
+  await page.keyboard.type('Gap up');
+  await page.keyboard.press('Enter');
+  expect(await kinds()).toEqual(['line', 'hline', 'vline', 'rect', 'measure', 'fib', 'text']);
+  let got = await chart(page);
+  expect(got.list[5].levels).toEqual([0, 1, 2, 4, 8]);
+  expect(got.list[6].text).toBe('Gap up');
+  await expect(page.locator('#mc-search')).toBeHidden(); // the words went to the chart, not to the search
+
+  // Picked, coloured, moved; undo puts a move back where it was.
+  await page.mouse.click(box.x + 440, box.y + 520);
+  await expect(page.locator('#mc-draw-bar')).toBeVisible();
+  await page.click('[aria-label="Colour #ef3340"]');
+  got = await chart(page);
+  expect(got.list[1].color).toBe('#ef3340');
+  const price = got.list[1].a.price;
+  await drag(440, 520, 440, 490);
+  expect((await chart(page)).list[1].a.price).not.toBe(price);
+  await page.keyboard.press('Control+z');
+  expect((await chart(page)).list[1].a.price).toBe(price);
+  await page.click('#mc-redo');
+  expect((await chart(page)).list[1].a.price).not.toBe(price);
+  await page.click('#mc-clear');
+  expect(await kinds()).toEqual([]);
+  await page.click('#mc-undo');
+  expect((await kinds()).length).toBe(7);
+  await page.mouse.click(box.x + 440, box.y + 490);
+  await page.click('#mc-draw-bar >> text=Delete');
+  expect(await kinds()).not.toContain('hline');
+  await expect(page.locator('#mc-draw-bar')).toBeHidden();
+});
+
 test('a failed load says so and offers another try', async ({ page }) => {
   await open(page);
   await page.unroute('**/api/market-charts/candles**');
@@ -156,6 +251,17 @@ test('on a phone nothing runs off the side', async ({ page }) => {
   await open(page);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await expect(page.locator('#mc-watch')).toBeHidden();
+  await page.click('#mc-ind-btn');
+  const menu = (await page.locator('#mc-ind').boundingBox())!;
+  expect(menu.x).toBeGreaterThanOrEqual(0);
+  expect(menu.x + menu.width).toBeLessThanOrEqual(390);
+  await page.click('#mc-ind-btn');
+  await page.click('[data-tool="text"]');
+  const area = (await page.locator('#mc-chart').boundingBox())!;
+  await page.mouse.click(area.x + 100, area.y + 300);
+  await expect(page.locator('#mc-draw-bar input')).toBeFocused();
+  await page.keyboard.type('Gap');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await page.click('#mc-watch-btn');
   await page.locator('[data-symbol="BANKNIFTY"]').click();
   await expect(page.locator('#mc-title')).toHaveText('BANKNIFTY');

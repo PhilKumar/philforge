@@ -30,8 +30,39 @@
   var STUDIES = [
     { id: 'cpr', name: 'CPR', color: BLUE }, { id: 'pivots', name: 'Pivots R1-R5, S1-S5', color: RED },
     { id: 'mids', name: 'Half levels (R0.5, S1.5…)', color: GREEN }, { id: 'pd', name: 'Previous day high and low', color: GREY },
-    { id: 'ema', name: 'EMA', color: BLUE }, { id: 'st', name: 'Supertrend, Buy and Sell', color: '#4caf50' }
+    { id: 'st', name: 'Supertrend, Buy and Sell', color: '#4caf50' },
+    { id: 'ema', name: 'EMA', color: BLUE, list: 'Lengths' }, { id: 'sma', name: 'SMA', color: '#ff9800', list: 'Lengths' },
+    { id: 'bb', name: 'Bollinger Bands', color: '#26a69a', key: 'BB', set: [['Length', 2, 200, 1], ['Deviation', 0.5, 5, 0.1]] },
+    { id: 'vwap', name: 'VWAP', color: '#ab47bc', key: 'VWAP', set: [], hint: 'not on an index' },
+    { id: 'orb', name: 'Opening range (ORB)', color: '#d97706', key: 'ORB', set: [['Minutes', 1, 120, 1]] },
+    { id: 'vol', name: 'Volume', color: '#26a69a', pane: true, hint: 'not on an index' },
+    { id: 'rsi', name: 'RSI', color: '#7e57c2', key: 'RSI', pane: true, set: [['Length', 2, 100, 1]] },
+    { id: 'macd', name: 'MACD', color: BLUE, key: 'MACD', pane: true, set: [['Fast', 2, 100, 1], ['Slow', 3, 200, 1], ['Signal', 2, 100, 1]] },
+    { id: 'srsi', name: 'Stochastic RSI', color: '#0ea5e9', key: 'StochRSI', pane: true, set: [['Length', 2, 100, 1]] },
+    { id: 'adx', name: 'ADX, +DI and −DI', color: '#e11d48', key: 'ADX', pane: true, set: [['Length', 2, 100, 1]] },
+    { id: 'atr', name: 'ATR', color: '#b45309', key: 'ATR', pane: true, set: [['Length', 2, 100, 1]] }
   ];
+  var ORANGE = '#ff9800';
+  var MA = { ema: [BLUE, '#f59e0b', '#ab47bc', '#0891b2'], sma: [ORANGE, '#ec4899', '#65a30d', '#6366f1'] };
+  // What a pane under the chart holds: the study's lines, its fixed scale (or
+  // null to fit what is on screen) and its guide lines.
+  var PANES = {
+    vol: { bars: 'v', floor: 0 },
+    rsi: { lines: [['line', '#7e57c2']], scale: [0, 100], guides: [70, 50, 30] },
+    macd: { bars: 'histogram', lines: [['line', BLUE], ['signal', ORANGE]], guides: [0] },
+    srsi: { lines: [['k', BLUE], ['d', ORANGE]], scale: [0, 100], guides: [80, 50, 20] },
+    adx: { lines: [['adx', '#e11d48'], ['plus', GREEN], ['minus', '#fb923c']], floor: 0, guides: [25] },
+    atr: { lines: [['line', '#b45309']] }
+  };
+  // The Fib sets of the Scalp chart, and TradingView's own.
+  var FIBS = {
+    tv: { name: '0 · 0.236 · 0.382 · 0.5 · 0.618 · 0.786 · 1', levels: [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1] },
+    x2: { name: '0 · 1 · 2 · 4 · 8', levels: [0, 1, 2, 4, 8] },
+    half: { name: '0 · 0.5 · 1', levels: [0, 0.5, 1] },
+    quarter: { name: '0 · 0.25 · 0.5 · 0.75 · 1', levels: [0, 0.25, 0.5, 0.75, 1] }
+  };
+  var FIB_COLORS = { 0: GREY, 0.236: RED, 0.25: '#22d3ee', 0.382: '#f59e0b', 0.5: GREEN, 0.618: '#14b8a6', 0.75: '#22d3ee', 0.786: BLUE, 1: GREY, 2: '#fb923c', 4: '#a78bfa', 8: '#f472b6' };
+  var INKS = [BLUE, RED, GREEN, '#f59e0b', '#ab47bc', '#7c8799'];
   var LEVELS = [];
   [['TC', 'cpr', BLUE], ['P', 'cpr', PIVOT], ['BC', 'cpr', BLUE], ['PDH', 'pd', GREY], ['PDL', 'pd', GREY]]
     .forEach(function (row) { LEVELS.push({ k: row[0], group: row[1], color: row[2] }); });
@@ -50,7 +81,9 @@
   var state = {
     symbol: String(kept.symbol || 'NIFTY'), tf: TFS.indexOf(kept.tf) >= 0 ? kept.tf : '5m',
     on: Object.assign({ cpr: true, pivots: true, mids: true, pd: true, ema: true, st: true }, kept.on),
-    ema: Number(kept.ema) || 20, stPeriod: Number(kept.stPeriod) || 10, stMult: Number(kept.stMult) || 3,
+    list: Object.assign({ ema: [Number(kept.ema) || 20], sma: [50] }, kept.list),
+    set: Object.assign({ bb: [20, 2], orb: [15], rsi: [14], macd: [12, 26, 9], srsi: [14], adx: [14], atr: [14] }, kept.set),
+    paneShare: Number(kept.paneShare) || 0, fib: FIBS[kept.fib] ? kept.fib : 'tv', stPeriod: Number(kept.stPeriod) || 10, stMult: Number(kept.stMult) || 3,
     magnet: !!kept.magnet, watch: kept.watch !== false, mine: Array.isArray(kept.mine) ? kept.mine.map(String) : []
   };
   var query = new URLSearchParams(location.search);
@@ -62,7 +95,18 @@
   }
 
   var data = null, request = 0, loadedAt = 0, busy = false, hover = null;
-  var quotes = {}, stocks = [], stocksAsked = false, undo = [];
+  var quotes = {}, stocks = [], stocksAsked = false, undo = [], redo = [], again = false;
+
+  function studyId(id) { var s = STUDIES.find(function (x) { return x.id === id; }); return [s.key].concat(state.set[id] || []).join('_'); }
+  function studyIds() {
+    var out = [];
+    ['ema', 'sma'].forEach(function (id) { if (state.on[id]) state.list[id].forEach(function (n) { out.push(id.toUpperCase() + '_' + n); }); });
+    STUDIES.forEach(function (s) { if (s.key && state.on[s.id]) out.push(studyId(s.id)); });
+    return out;
+  }
+  // One study's line, a value (or null) for each candle.
+  function values(id, line) { return ((data && data.studies && data.studies[id]) || {})[line] || []; }
+  function latestOf(list) { for (var i = list.length - 1; i >= 0; i--) if (list[i] != null) return list[i]; return null; }
 
   function money(v) { return Number(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
   function signed(v) { return (v > 0 ? '+' : v < 0 ? '−' : '') + money(Math.abs(v)); }
@@ -86,13 +130,14 @@
   }
 
   async function fetchChart(fresh) {
-    if (busy && !fresh) return;
+    if (busy && !fresh) { again = true; return; }
+    again = false;
     var mine = ++request;
     busy = true;
     if (fresh) { data = null; hover = null; _pfChartCanvasTeardown(); $('mc-chart').replaceChildren(); message('Loading ' + state.symbol + '…'); paintLegend(); }
     try {
       var res = await fetch('/api/market-charts/candles?' + new URLSearchParams({
-        symbol: state.symbol, timeframe: state.tf, ema: state.ema, st_period: state.stPeriod, st_multiplier: state.stMult
+        symbol: state.symbol, timeframe: state.tf, studies: studyIds().join(','), st_period: state.stPeriod, st_multiplier: state.stMult
       }), { credentials: 'same-origin', cache: 'no-store' });
       var got = await res.json().catch(function () { return {}; });
       if (mine !== request) return;
@@ -106,7 +151,7 @@
       // A chart already up stays up, marked old; only an empty page says why.
       if (data) { data.stale = true; paintLegend(); } else message(err.message || 'The chart did not load.', true);
     } finally {
-      if (mine === request) { busy = false; loadedAt = Date.now(); paintWatch(); }
+      if (mine === request) { busy = false; loadedAt = Date.now(); paintWatch(); if (again) fetchChart(false); }
     }
   }
 
@@ -135,7 +180,34 @@
         });
       });
     });
-    if (state.on.ema && d.ema.length > 1) d.overlays.push({ color: BLUE, width: 1.4, points: d.ema });
+    var was = data;
+    data = d; // values() reads the payload being dressed
+    function curve(list, color, width, daily, dash) {
+      // A day's own line (VWAP, the opening range) stops at its last bar.
+      var run = [], day = null;
+      function flush() { if (run.length > 1) d.overlays.push({ color: color, width: width, dash: dash || [], points: run }); run = []; }
+      list.forEach(function (v, i) {
+        var t = d.candles[i] && d.candles[i].t, on = daily && t != null ? pfChartIstDay(t) : 0;
+        if (v == null || t == null || on !== day) flush();
+        day = on;
+        if (v != null && t != null) run.push({ t: t, price: v });
+      });
+      flush();
+    }
+    ['ema', 'sma'].forEach(function (id) {
+      if (state.on[id]) state.list[id].forEach(function (n, i) { curve(values(id.toUpperCase() + '_' + n, 'line'), MA[id][i % 4], 1.4); });
+    });
+    if (state.on.bb) ['upper', 'middle', 'lower'].forEach(function (k) { curve(values(studyId('bb'), k), '#26a69a', k === 'middle' ? 1 : 1.3, false, k === 'middle' ? [4, 3] : []); });
+    if (state.on.vwap) curve(values('VWAP', 'line'), '#ab47bc', 1.6, true);
+    if (state.on.orb) ['high', 'low'].forEach(function (k) { curve(values(studyId('orb'), k), '#d97706', 1.5, true); });
+    d.panes = STUDIES.filter(function (s) { return s.pane && state.on[s.id] && (s.id !== 'vol' || d.candles.some(function (b) { return b.v; })); }).map(function (s) {
+      var id = s.key ? studyId(s.id) : 'v';
+      return { id: s.id, name: s.key ? s.name.split(',')[0] + ' ' + (state.set[s.id] || []).join(', ') : s.name, values: s.key ? (d.studies || {})[id] || {} : { v: d.candles.map(function (b) { return b.v == null ? null : b.v; }) } };
+    });
+    data = was;
+    d.rsiPaneH = state.paneShare * d.panes.length;
+    d.onRsiResize = function (h) { state.paneShare = h / Math.max(d.panes.length, 1); keep(); };
+    d.drawPanes = drawPanes; d.paneLabel = paneLabel;
     d.indicators = state.on.st && Array.isArray(d.supertrend) && d.supertrend.length ? { supertrend: d.supertrend, atr_period: state.stPeriod, multiplier: state.stMult } : null;
     if (next) { d.future_bars = next.future_bars; d.future_gap = next.future_gap; d.future_t0 = next.future_t0; }
     else d.future_bars = 6;
@@ -148,7 +220,7 @@
     d.magnet = state.magnet;
     d.drawings = drawingsOf(d.symbol);
     d.onDrawingsChange = function (list, meta) { keepDrawings(d.symbol, list, meta && meta.live); };
-    d.drawAxes = drawAxes; d.onDraw = drawTags;
+    d.drawAxes = drawAxes; d.onDraw = function (p, c) { drawTags(p, c); placePanes(p); paintBar(c.drawSel); };
     d.onCrosshair = function (i) { hover = i; paintLegend(); };
   }
   function redress() { if (data) { dress(data); _pfChartCanvasRefresh(data, _pfChartCanvasRefreshState()); _pfChartCanvasDraw(); paintLegend(); } }
@@ -183,7 +255,7 @@
   }
 
   function drawAxes(c, p, PAL) {
-    var ctx = c.ctx, v = c.viewport, bars = data.candles, count = 0, right = p.padL + p.plotW, floor = p.padT + p.plotH;
+    var ctx = c.ctx, v = c.viewport, bars = data.candles, count = 0, right = p.padL + p.plotW, floor = p.rsiH ? p.rsiTop + p.rsiH : p.padT + p.plotH;
     var step = priceStep(v.pMax - v.pMin, p.plotH / 56), digits = step < 1 ? 2 : 0;
     ctx.save();
     ctx.lineWidth = 1; ctx.strokeStyle = PAL.grid;
@@ -267,45 +339,229 @@
     ctx.save();
     ctx.beginPath(); ctx.rect(right, 0, c.w - right, p.padT + p.plotH); ctx.clip();
     var width = c.w - right - 2, tags = [];
-    function add(name, price, fill) { if (price != null && p.inPrice(price)) tags.push({ y: p.yOf(price), str: name + ' ' + money(price), fill: fill }); }
+    function add(name, price, fill) { if (price != null && p.inPrice(price)) tags.push({ y: p.yOf(price), str: (name ? name + ' ' : '') + money(price), fill: fill }); }
     if (newest) LEVELS.forEach(function (lv) { if (state.on[lv.group] && lv.group !== 'mids') add(lv.k, newest.levels[lv.k], lv.color === GREY ? '#4b5563' : lv.color); });
-    if (state.on.ema && data.ema.length) add('EMA', data.ema[data.ema.length - 1].price, BLUE);
+    ['ema', 'sma'].forEach(function (id) {
+      if (state.on[id]) state.list[id].forEach(function (n, i) { add(id.toUpperCase() + (state.list[id].length > 1 ? n : ''), latestOf(values(id.toUpperCase() + '_' + n, 'line')), MA[id][i % 4]); });
+    });
+    if (state.on.vwap) add('VWAP', latestOf(values('VWAP', 'line')), '#ab47bc');
+    if (state.on.orb) { add('ORH', latestOf(values(studyId('orb'), 'high')), '#d97706'); add('ORL', latestOf(values(studyId('orb'), 'low')), '#d97706'); }
+    (data.drawings || []).forEach(function (dr) { if (dr.kind === 'hline') add('', dr.a.price, dr.color || BLUE); });
     if (state.on.st && data.supertrend.length) { var st = data.supertrend[data.supertrend.length - 1]; add('ST', st.v, st.d > 0 ? '#2e8b3d' : '#e0313f'); }
-    // The price tag holds its place; the rest make room above and below it.
+    // The price tag holds its place; the rest make room above and below it, and
+    // the furthest go without one when the column is full.
     var left = '', win = data.market_open && data.timeframe !== '1d' && pfChartBarWindow(Date.now() / 1000, TF_SEC[data.timeframe], data.session);
     if (win && pfChartIstDay(last.t) === win.day) left = _pfChartCanvasCountdownText(win.close - Date.now() / 1000);
     var up = lastY - 16, down = lastY + (left ? 29 : 16);
     tags.sort(function (a, b) { return a.y - b.y; });
-    tags.filter(function (t) { return t.y < lastY; }).reverse().forEach(function (t) { t.y = Math.min(t.y, up); up = t.y - 16; tagBox(ctx, right + 1, t.y, t.str, t.fill, width); });
-    tags.filter(function (t) { return t.y >= lastY; }).forEach(function (t) { t.y = Math.max(t.y, down); down = t.y + 16; tagBox(ctx, right + 1, t.y, t.str, t.fill, width); });
+    tags.filter(function (t) { return t.y < lastY; }).reverse().forEach(function (t) { t.y = Math.min(t.y, up); up = t.y - 16; if (t.y > 8) tagBox(ctx, right + 1, t.y, t.str, t.fill, width); });
+    tags.filter(function (t) { return t.y >= lastY; }).forEach(function (t) { t.y = Math.max(t.y, down); down = t.y + 16; if (t.y < p.padT + p.plotH - 8) tagBox(ctx, right + 1, t.y, t.str, t.fill, width); });
     if (left) { ctx.fillStyle = color; ctx.fillRect(right + 1, lastY + 7, width, 14); text(ctx, left, right + 6, lastY + 14, '#ffffff', 'left', '10px "JetBrains Mono", monospace'); }
     tagBox(ctx, right + 1, lastY, money(last.c), color, width);
     ctx.restore();
     c.marketTags = { tags: tags.length, flips: (data.flips || []).length, countdown: left }; // read by the browser test
   }
 
+  // ── The panes under the chart ───────────────────────────────
+  // Laid in the renderer's one band, an equal share each, top to bottom.
+  function paneBox(p, i) { var h = p.rsiH / data.panes.length; return { top: p.rsiTop + i * h, h: h, y0: p.rsiTop + i * h + 4, y1: p.rsiTop + (i + 1) * h - 4 }; }
+  function paneScale(c, pane) {
+    var spec = PANES[pane.id], lo = Infinity, hi = -Infinity;
+    if (spec.scale) return { lo: spec.scale[0], hi: spec.scale[1] };
+    var from = Math.max(0, Math.floor(c.viewport.tMin)), to = Math.ceil(c.viewport.tMax);
+    (spec.lines || []).map(function (l) { return l[0]; }).concat(spec.bars || []).forEach(function (key) {
+      (pane.values[key] || []).slice(from, to + 1).forEach(function (v) { if (v != null) { lo = Math.min(lo, v); hi = Math.max(hi, v); } });
+    });
+    if (spec.bars === 'histogram') { lo = Math.min(lo, 0); hi = Math.max(hi, 0); }
+    if (spec.floor != null) lo = spec.floor;
+    if (!isFinite(lo) || !isFinite(hi)) return null;
+    if (hi <= lo) hi = lo + 1;
+    var pad = (hi - lo) * 0.08;
+    return { lo: spec.floor != null ? lo : lo - pad, hi: hi + pad };
+  }
+  function short(v, id) {
+    if (id !== 'vol') return Math.abs(v) >= 1000 ? Math.round(v).toLocaleString('en-IN') : v.toFixed(2);
+    return v >= 1e7 ? (v / 1e7).toFixed(2) + ' Cr' : v >= 1e5 ? (v / 1e5).toFixed(2) + ' L' : v >= 1e3 ? (v / 1e3).toFixed(1) + 'K' : String(Math.round(v));
+  }
+  function drawPanes(c, p, PAL) {
+    var ctx = c.ctx, right = p.padL + p.plotW, drawn = 0, bars = data.candles;
+    data.panes.forEach(function (pane, i) {
+      var spec = PANES[pane.id], b = paneBox(p, i), s = pane.range = paneScale(c, pane);
+      if (i) { ctx.strokeStyle = PAL.grid; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(p.padL, b.top); ctx.lineTo(c.w, b.top); ctx.stroke(); }
+      if (!s) return;
+      var y = function (v) { return b.y1 - (v - s.lo) / (s.hi - s.lo) * (b.y1 - b.y0); };
+      ctx.save(); ctx.beginPath(); ctx.rect(p.padL, b.top, p.plotW, b.h); ctx.clip();
+      (spec.guides || []).forEach(function (g, n) {
+        if (g < s.lo || g > s.hi) return;
+        ctx.strokeStyle = PAL.rsiGuide; ctx.lineWidth = 1; ctx.setLineDash(spec.scale && n !== 1 ? [4, 4] : [1, 3]);
+        ctx.beginPath(); ctx.moveTo(p.padL, y(g)); ctx.lineTo(right, y(g)); ctx.stroke();
+      });
+      ctx.setLineDash([]);
+      if (spec.bars) {
+        var list = pane.values[spec.bars] || [], wide = Math.max(1, p.plotW / Math.max(c.viewport.tMax - c.viewport.tMin, 1) * 0.7);
+        ctx.globalAlpha = 0.6;
+        list.forEach(function (v, k) {
+          if (v == null || !bars[k]) return;
+          var x = p.xOf(bars[k].t); if (x < p.padL - wide || x > right + wide) return;
+          ctx.fillStyle = (pane.id === 'vol' ? bars[k].c >= bars[k].o : v >= 0) ? PAL.up : PAL.down;
+          var top = y(Math.max(v, 0)), foot = y(Math.max(Math.min(v, 0), s.lo));
+          ctx.fillRect(x - wide / 2, top, wide, Math.max(1, foot - top)); drawn++;
+        });
+        ctx.globalAlpha = 1;
+      }
+      (spec.lines || []).forEach(function (line) {
+        ctx.strokeStyle = line[1]; ctx.lineWidth = 1.5; ctx.lineJoin = 'round'; ctx.beginPath();
+        var on = false;
+        (pane.values[line[0]] || []).forEach(function (v, k) {
+          if (v == null || !bars[k]) { on = false; return; }
+          var x = p.xOf(bars[k].t);
+          if (on) ctx.lineTo(x, y(v)); else ctx.moveTo(x, y(v));
+          on = true; drawn++;
+        });
+        ctx.stroke();
+      });
+      ctx.restore();
+      // Its scale, then the newest value over it.
+      var key = spec.lines ? spec.lines[0][0] : spec.bars, last = latestOf(pane.values[key] || []), ink = spec.lines ? spec.lines[0][1] : '#26a69a', at = last == null ? null : Math.max(b.top + 8, Math.min(b.top + b.h - 8, y(last)));
+      (spec.guides || [s.lo + (s.hi - s.lo) * 0.85, s.lo + (s.hi - s.lo) * 0.15]).forEach(function (g) {
+        if (g > s.hi || g < s.lo || (at != null && Math.abs(y(g) - at) < 14)) return;
+        text(ctx, spec.guides ? String(g) : short(g, pane.id), right + 8, y(g), PAL.axis, 'left', '10px "JetBrains Mono", monospace');
+      });
+      if (at != null) tagBox(ctx, right + 1, at, short(last, pane.id), ink, c.w - right - 2);
+    });
+    return drawn;
+  }
+  // The crosshair's reading over a pane is that pane's own value.
+  function paneLabel(y, p) {
+    var i = Math.max(0, Math.min(data.panes.length - 1, Math.floor((y - p.rsiTop) / (p.rsiH / data.panes.length)))), pane = data.panes[i], b = paneBox(p, i), s = pane.range;
+    return s ? short(s.lo + (b.y1 - y) / (b.y1 - b.y0) * (s.hi - s.lo), pane.id) : '';
+  }
+  var panesKey = '';
+  function placePanes(p) {
+    var box = $('mc-panes'), key = data && p.rsiH ? data.panes.map(function (x, i) { return x.id + Math.round(paneBox(p, i).top); }).join() : '';
+    if (key === panesKey) return;
+    panesKey = key;
+    box.replaceChildren();
+    if (!key) return;
+    data.panes.forEach(function (pane, i) {
+      var line = el('div', 'mc-pane-name'), off = el('button', '', '×');
+      line.style.top = paneBox(p, i).top + 3 + 'px'; line.dataset.pane = pane.id;
+      off.type = 'button'; off.dataset.off = pane.id; off.title = 'Remove'; off.setAttribute('aria-label', 'Remove ' + pane.name);
+      line.append(el('b'), el('span'), off); box.append(line);
+    });
+    paintPaneNames();
+  }
+  function paintPaneNames() {
+    if (!data) return;
+    var i = hover != null && data.candles[hover] ? hover : null;
+    $('mc-panes').querySelectorAll('.mc-pane-name').forEach(function (line) {
+      var pane = data.panes.find(function (x) { return x.id === line.dataset.pane; });
+      if (!pane) return;
+      var spec = PANES[pane.id], keys = (spec.lines || []).concat(spec.bars ? [[spec.bars, '']] : []), any = false;
+      line.children[0].textContent = pane.name;
+      line.children[1].replaceChildren.apply(line.children[1], keys.map(function (k) {
+        var list = pane.values[k[0]] || [], v = i == null ? latestOf(list) : list[i], bit = el('span', '', v == null ? '' : short(v, pane.id) + ' ');
+        if (list.some(function (x) { return x; })) any = true;
+        bit.style.color = k[1]; return bit;
+      }));
+      if (!any) line.children[1].textContent = 'not enough candles yet';
+    });
+  }
+
   // ── Drawings, one set a symbol ──────────────────────────────
   function drawingsOf(symbol) { return load('pf-charts-draw-' + symbol, []); }
   function keepDrawings(symbol, list, live) {
-    // A drag saves as it goes; only its end is a step to undo.
-    if (!live) undo.push({ symbol: symbol, list: keepDrawings.before || [] });
-    if (!live) keepDrawings.before = list;
+    // A drag saves as it goes; only its end is a step to undo. Each step is a
+    // copy: the renderer moves a drawing in place, and would move the past too.
+    var now = JSON.stringify(list);
+    if (!live && now !== keepDrawings.before) {
+      undo.push({ symbol: symbol, list: keepDrawings.before || '[]' });
+      redo = redo.filter(function (u) { return u.symbol !== symbol; });
+      keepDrawings.before = now;
+    }
     save('pf-charts-draw-' + symbol, list);
     paintTools();
   }
   function setDrawings(list) {
     save('pf-charts-draw-' + data.symbol, list);
-    keepDrawings.before = list;
+    keepDrawings.before = JSON.stringify(list);
     data.drawings = list;
     _pfChartCanvasDraw();
     paintTools();
   }
+  function step(from, to) {
+    if (!data) return;
+    for (var i = from.length - 1; i >= 0; i--) if (from[i].symbol === data.symbol) {
+      to.push({ symbol: data.symbol, list: JSON.stringify(data.drawings || []) });
+      setDrawings(JSON.parse(from.splice(i, 1)[0].list));
+      return;
+    }
+  }
+  function change(id, fn) {
+    data.drawings = (data.drawings || []).map(function (dr) { return dr.id === id ? fn(Object.assign({}, dr)) : dr; }).filter(Boolean);
+    keepDrawings(data.symbol, data.drawings);
+    _pfChartCanvasDraw();
+  }
+  // The strip for the drawing in hand: its colour, its words, and the bin.
+  var barFor = '';
+  function paintBar(id) {
+    var dr = id && data && (data.drawings || []).find(function (x) { return x.id === id; }), bar = $('mc-draw-bar');
+    var key = dr ? id + (dr.color || '') + (dr.extend || '') : '';
+    if (key === barFor) return;
+    var same = dr && barFor.indexOf(id) === 0;
+    barFor = key;
+    if (same && document.activeElement && bar.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;
+    bar.hidden = !dr; bar.replaceChildren();
+    if (!dr) return;
+    if (dr.kind === 'text') {
+      var words = el('input'); words.type = 'text'; words.value = dr.text || ''; words.placeholder = 'Write here'; words.maxLength = 60; words.setAttribute('aria-label', 'Text');
+      words.oninput = function () {
+        var live = data.drawings.find(function (x) { return x.id === id; });
+        if (live) { live.text = words.value; keepDrawings(data.symbol, data.drawings, true); _pfChartCanvasDraw(); }
+      };
+      words.onchange = function () { keepDrawings(data.symbol, data.drawings); };
+      words.onkeydown = function (e) { if (e.key === 'Enter' || e.key === 'Escape') { words.blur(); if (_pfChartCanvas) { _pfChartCanvas.drawSel = null; _pfChartCanvasDraw(); } } };
+      bar.append(words);
+      if (!dr.text) setTimeout(function () { words.focus(); }, 0);
+    }
+    if (dr.kind !== 'fib' && dr.kind !== 'measure') INKS.forEach(function (ink) {
+      var b = el('button', 'mc-ink' + ((dr.color || BLUE) === ink ? ' is-on' : '')); b.type = 'button'; b.style.setProperty('--ink', ink); b.setAttribute('aria-label', 'Colour ' + ink);
+      b.onclick = function () { change(id, function (x) { x.color = ink; return x; }); };
+      bar.append(b);
+    });
+    if (dr.kind === 'line') {
+      var ext = el('button', 'mc-bar-btn' + (dr.extend ? ' is-on' : ''), 'Extend'); ext.type = 'button'; ext.setAttribute('aria-pressed', String(!!dr.extend));
+      ext.onclick = function () { change(id, function (x) { if (x.extend) delete x.extend; else x.extend = 'right'; return x; }); };
+      bar.append(ext);
+    }
+    var bin = el('button', 'mc-bar-btn', 'Delete'); bin.type = 'button';
+    bin.onclick = function () { _pfChartCanvas.drawSel = null; change(id, function () { return null; }); };
+    bar.append(bin);
+  }
+  var tool = '';
+  function arm(name) {
+    pfChartDisarmDrawing();
+    tool = name;
+    if (name) pfChartArmDrawing(name === 'ray' ? 'line' : name, {
+      levels: name === 'fib' ? FIBS[state.fib].levels : null, colors: name === 'fib' ? FIB_COLORS : null,
+      extra: name === 'ray' ? { extend: 'right' } : null, onEnd: function () { tool = ''; paintTools(); }
+    });
+    paintTools();
+  }
+  function openFibs(open) {
+    var menu = $('mc-fibs'), by = document.querySelector('[data-tool="fib"]').getBoundingClientRect(), phone = window.innerWidth <= 860;
+    menu.hidden = !open;
+    if (!open) return;
+    menu.replaceChildren.apply(menu, Object.keys(FIBS).map(function (k) { var b = el('button', k === state.fib ? 'is-on' : '', FIBS[k].name); b.type = 'button'; b.dataset.fib = k; return b; }));
+    menu.style.left = phone ? '8px' : by.right + 8 + 'px';
+    menu.style.top = phone ? by.top - menu.offsetHeight - 8 + 'px' : by.top + 'px';
+  }
   function paintTools() {
-    var armed = pfChartDrawingArmed();
+    var armed = pfChartDrawingArmed() ? tool : '';
     document.querySelectorAll('[data-tool]').forEach(function (b) { b.classList.toggle('is-on', b.dataset.tool === armed); });
     $('mc-magnet').classList.toggle('is-on', state.magnet);
     $('mc-magnet').setAttribute('aria-pressed', String(state.magnet));
-    $('mc-undo').disabled = !data || !undo.some(function (u) { return u.symbol === data.symbol; });
+    [['mc-undo', undo], ['mc-redo', redo]].forEach(function (x) { $(x[0]).disabled = !data || !x[1].some(function (u) { return u.symbol === data.symbol; }); });
     $('mc-clear').disabled = !data || !(data.drawings || []).length;
   }
 
@@ -323,10 +579,21 @@
     var i = hover != null && data.candles[hover] ? hover : data.candles.length - 1, bar = data.candles[i], prev = data.candles[i - 1];
     [['O', bar.o], ['H', bar.h], ['L', bar.l], ['C', bar.c]].forEach(function (x) { line.append(el('i', '', x[0]), el('span', side(bar.c - bar.o), money(x[1]))); });
     if (prev) { var ch = bar.c - prev.c; line.append(el('span', side(ch), '  ' + signed(ch) + ' (' + signed(ch / prev.c * 100) + '%)')); }
-    function study(name, value) { if (value != null) studies.append(el('i', '', name), document.createTextNode(' ' + money(value))); }
+    function study(name) {
+      var nums = [].slice.call(arguments, 1).filter(function (v) { return v != null; }), bit = el('span');
+      if (nums.length) { bit.append(el('i', '', name), ' ' + nums.map(money).join(' ')); studies.append(bit, ' '); }
+    }
+    function note(words) { studies.append(el('span', '', words), ' '); }
     var at = function (list) { return (list || []).find(function (pt) { return pt.t === bar.t; }) || {}; };
-    if (state.on.ema) study('EMA ' + state.ema, at(data.ema).price);
+    // A bar the server has not numbered yet (the one just opened) reads the last it has.
+    function seen(id, line) { var list = values(id, line); return i < list.length ? list[i] : latestOf(list); }
+    ['ema', 'sma'].forEach(function (id) { if (state.on[id]) state.list[id].forEach(function (n) { study(id.toUpperCase() + ' ' + n, seen(id.toUpperCase() + '_' + n, 'line')); }); });
     if (state.on.st) study('ST ' + state.stPeriod + ',' + state.stMult, at(data.supertrend).v);
+    if (state.on.bb) { study('BB ' + state.set.bb.join(','), seen(studyId('bb'), 'upper'), seen(studyId('bb'), 'middle'), seen(studyId('bb'), 'lower')); }
+    if (state.on.vwap) { if (latestOf(values('VWAP', 'line')) != null) study('VWAP', seen('VWAP', 'line')); else note(data.timeframe === '1d' ? 'VWAP: not on a daily chart' : 'VWAP: no volume'); }
+    if (state.on.orb) { if (latestOf(values(studyId('orb'), 'high')) != null) { study('ORB ' + state.set.orb[0] + 'm', seen(studyId('orb'), 'high'), seen(studyId('orb'), 'low')); } else note('ORB ' + state.set.orb[0] + 'm: not on this timeframe'); }
+    if (state.on.vol && !data.candles.some(function (b) { return b.v; })) note('Volume: none here');
+    paintPaneNames();
     document.title = state.symbol + ' ' + money(data.candles[data.candles.length - 1].c) + ' — Charts';
   }
 
@@ -364,7 +631,7 @@
   function show(symbol, tf) {
     if (tf) state.tf = tf;
     if (symbol) state.symbol = symbol;
-    keepDrawings.before = drawingsOf(state.symbol);
+    keepDrawings.before = JSON.stringify(drawingsOf(state.symbol));
     keep(); paintTfs(); paintWatch(); fetchChart(true);
     if (symbol && window.innerWidth <= 860) setWatch(false);
   }
@@ -463,24 +730,62 @@
       return b;
     }));
   }
+  function turn(id, on) {
+    state.on[id] = on; keep();
+    if (_pfChartCanvas) _pfChartCanvas.rsiPaneH = 0; // the panes share the height afresh
+    paintIndicators(); redress();
+    var s = STUDIES.find(function (x) { return x.id === id; });
+    if (on && (s.key || s.list)) fetchChart(false);
+  }
   function buildIndicators() {
     var box = $('mc-ind');
-    function number(key, min, max, step, name) {
-      var i = el('input'); i.type = 'number'; i.min = min; i.max = max; i.step = step; i.value = state[key]; i.setAttribute('aria-label', name);
+    // A number that answers for itself: out of range, it goes back.
+    function number(name, min, max, stepBy, get, set) {
+      var i = el('input'); i.type = 'number'; i.min = min; i.max = max; i.step = stepBy; i.value = get(); i.setAttribute('aria-label', name);
       i.onchange = function () {
         var v = Number(i.value);
-        if (!(v >= min && v <= max)) { i.value = state[key]; return; }
-        state[key] = step === 1 ? Math.round(v) : v; i.value = state[key]; keep(); fetchChart(false);
+        if (stepBy === 1) v = Math.round(v);
+        if (!(i.value && v >= min && v <= max) || set(v) === false) { i.value = get(); return; }
+        i.value = get(); keep(); fetchChart(false);
       };
       return i;
     }
+    function heading(words) { box.append(el('div', 'mc-pop-head', words)); }
+    heading('On the chart');
     STUDIES.forEach(function (s) {
-      var label = el('label'), tick = el('input'), sw = el('span', 'mc-swatch');
-      tick.type = 'checkbox'; tick.checked = !!state.on[s.id]; tick.dataset.study = s.id; sw.style.background = s.color;
-      tick.onchange = function () { state.on[s.id] = tick.checked; keep(); redress(); };
-      label.append(tick, sw, document.createTextNode(s.name)); box.append(label);
-      if (s.id === 'ema') { var a = el('div', 'mc-set', 'Length'); a.append(number('ema', 2, 200, 1, 'EMA length')); box.append(a); }
-      if (s.id === 'st') { var b = el('div', 'mc-set', 'ATR'); b.append(number('stPeriod', 2, 100, 1, 'Supertrend ATR period'), document.createTextNode('×'), number('stMult', 0.5, 10, 0.1, 'Supertrend multiplier')); box.append(b); }
+      if (s.id === 'vol') heading('Under the chart');
+      var label = el('label'), tick = el('input'), sw = el('span', 'mc-swatch'), set = el('div', 'mc-set');
+      tick.type = 'checkbox'; tick.dataset.study = s.id; sw.style.background = s.color;
+      tick.onchange = function () { turn(s.id, tick.checked); };
+      label.append(tick, sw, document.createTextNode(s.name)); if (s.hint) label.append(el('small', '', s.hint)); box.append(label);
+      set.dataset.set = s.id;
+      if (s.list) {
+        var many = el('input', 'mc-many'); many.type = 'text'; many.inputMode = 'numeric'; many.value = state.list[s.id].join(', '); many.setAttribute('aria-label', s.name + ' lengths');
+        many.onchange = function () {
+          var got = many.value.split(/[\s,]+/).filter(Boolean).map(Number);
+          got = got.filter(function (n, i) { return got.indexOf(n) === i; });
+          if (got.length && got.length <= 4 && got.every(function (n) { return n % 1 === 0 && n >= 2 && n <= 200; })) { state.list[s.id] = got; keep(); fetchChart(false); }
+          many.value = state.list[s.id].join(', ');
+        };
+        set.append('Lengths', many, 'up to 4');
+      }
+      if (s.id === 'st') set.append('ATR', number('Supertrend ATR period', 2, 100, 1, function () { return state.stPeriod; }, function (v) { state.stPeriod = v; }), '×', number('Supertrend multiplier', 0.5, 10, 0.1, function () { return state.stMult; }, function (v) { state.stMult = v; }));
+      (s.set || []).forEach(function (part, i) {
+        set.append(part[0], number(s.name + ' ' + part[0].toLowerCase(), part[1], part[2], part[3], function () { return state.set[s.id][i]; }, function (v) {
+          var next = state.set[s.id].slice(); next[i] = v;
+          if (s.id === 'macd' && next[0] >= next[1]) return false;
+          state.set[s.id] = next;
+        }));
+      });
+      if (set.childNodes.length) box.append(set);
+    });
+    paintIndicators();
+  }
+  function paintIndicators() {
+    STUDIES.forEach(function (s) {
+      document.querySelector('[data-study="' + s.id + '"]').checked = !!state.on[s.id];
+      var set = document.querySelector('[data-set="' + s.id + '"]');
+      if (set) set.hidden = !state.on[s.id];
     });
   }
   function openPop(open) { $('mc-ind').hidden = !open; $('mc-ind-btn').setAttribute('aria-expanded', String(open)); }
@@ -488,6 +793,7 @@
   document.addEventListener('click', function (e) {
     var b = e.target.closest('button');
     if (!e.target.closest('.mc-pop-wrap')) openPop(false);
+    if (!e.target.closest('#mc-fibs, [data-tool="fib"]')) openFibs(false);
     if (e.target === $('mc-search')) { $('mc-search').close(); return; }
     if (!b) return;
     if (b.dataset.tf) show(null, b.dataset.tf);
@@ -495,14 +801,10 @@
     else if (b.dataset.drop) toggleMine(b.dataset.drop);
     else if (b.dataset.find) { $('mc-search').close(); show(b.dataset.find); }
     else if (b.dataset.mine) { toggleMine(b.dataset.mine); paintSearch(); }
-    else if (b.dataset.tool != null) {
-      pfChartDisarmDrawing();
-      if (b.dataset.tool) pfChartArmDrawing(b.dataset.tool, {
-        levels: b.dataset.tool === 'fib' ? [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1] : null,
-        colors: { 0: GREY, 0.236: RED, 0.382: '#f59e0b', 0.5: GREEN, 0.618: '#14b8a6', 0.786: BLUE, 1: GREY }, onEnd: paintTools
-      });
-      paintTools();
-    }
+    else if (b.dataset.off) turn(b.dataset.off, false);
+    else if (b.dataset.fib) { state.fib = b.dataset.fib; keep(); openFibs(false); arm('fib'); }
+    else if (b.dataset.tool === 'fib') openFibs($('mc-fibs').hidden);
+    else if (b.dataset.tool != null) arm(b.dataset.tool === tool ? '' : b.dataset.tool);
   });
   $('mc-symbol').onclick = $('mc-add').onclick = function () { openSearch(''); };
   $('mc-ind-btn').onclick = function () { openPop($('mc-ind').hidden); };
@@ -510,10 +812,9 @@
   $('mc-full').onclick = function () { if (document.fullscreenElement) document.exitFullscreen(); else if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen(); };
   $('mc-watch-btn').onclick = function () { setWatch($('mc-app').classList.contains('is-wide')); };
   $('mc-magnet').onclick = function () { state.magnet = !state.magnet; keep(); if (data) data.magnet = state.magnet; paintTools(); };
-  $('mc-undo').onclick = function () {
-    for (var i = undo.length - 1; i >= 0; i--) if (undo[i].symbol === data.symbol) { setDrawings(undo.splice(i, 1)[0].list); return; }
-  };
-  $('mc-clear').onclick = function () { undo.push({ symbol: data.symbol, list: data.drawings }); setDrawings([]); };
+  $('mc-undo').onclick = function () { step(undo, redo); };
+  $('mc-redo').onclick = function () { step(redo, undo); };
+  $('mc-clear').onclick = function () { data.drawings = []; keepDrawings(data.symbol, []); _pfChartCanvasDraw(); };
   $('mc-search-input').oninput = function () { at = 0; paintSearch(); };
   $('mc-search-input').onkeydown = function (e) {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); at += e.key === 'ArrowDown' ? 1 : -1; paintSearch(); }
@@ -521,7 +822,8 @@
   };
   // Typing a name opens the search, as TradingView does.
   document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape') openPop(false);
+    if (e.key === 'Escape') { openPop(false); openFibs(false); }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'z' && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) { e.preventDefault(); if (e.shiftKey) step(redo, undo); else step(undo, redo); return; }
     if (e.ctrlKey || e.metaKey || e.altKey || $('mc-search').open || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
     if (/^[a-z]$/i.test(e.key)) { e.preventDefault(); openSearch(e.key.toUpperCase()); }
   });
@@ -545,7 +847,7 @@
   $('mc-foot-note').textContent = 'Drag to move · scroll to zoom · double-click to reset · type a name to search';
   buildIndicators(); paintTfs(); paintWatch(); paintTools();
   setWatch(window.innerWidth > 860 && state.watch);
-  keepDrawings.before = drawingsOf(state.symbol);
+  keepDrawings.before = JSON.stringify(drawingsOf(state.symbol));
   keep();
   fetchChart(true);
   beat();

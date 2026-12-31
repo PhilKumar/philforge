@@ -18,6 +18,7 @@ os.environ.setdefault("PHILFORGE_STARTUP_ENGINE_RESTORE", "0")
 
 import app as app_module  # noqa: E402
 import market_charts as mc  # noqa: E402
+from engine import indicators as ind  # noqa: E402
 from engine.indicators import cpr, supertrend  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -88,6 +89,67 @@ class TheNumbersAreTheEngines(unittest.TestCase):
         self.assertEqual(len(out), 2)
         self.assertEqual(out[-1]["c"], five[-1]["c"])
         self.assertEqual(mc.with_today(out, five), out)
+
+
+class TheStudies(unittest.TestCase):
+    """Phil, 2026-12-31: "Add indicators to chart like TV ... Mainly which we use as in other charts"."""
+
+    def setUp(self):
+        self.bars = _bars()
+        for i, bar in enumerate(self.bars):
+            bar["v"] = 1000 + (i * 37) % 900
+        self.frame = _frame(self.bars).assign(volume=[b["v"] for b in self.bars])
+
+    def _values(self, ids, bars=None, minutes=5):
+        return mc.study_values(bars or self.bars, mc.parse_studies(ids), minutes)
+
+    def test_each_line_is_the_one_a_strategy_reads(self):
+        close, frame = self.frame["close"], self.frame
+        bands, line, stoch = (
+            ind.bollinger_bands(close, 20, 2),
+            ind.macd(close, 12, 26, 9),
+            ind.stochastic_rsi(close, 14),
+        )
+        trend, opening = ind.adx(frame, 14), ind.orb(frame, window_minutes=15, market_open_str="09:15")
+        want = {
+            ("EMA_20", "line"): ind.ema(close, 20), ("SMA_50", "line"): ind.sma(close, 50),
+            ("BB_20_2", "upper"): bands["bb_upper"], ("BB_20_2", "lower"): bands["bb_lower"],
+            ("VWAP", "line"): ind.vwap(frame), ("ORB_15", "high"): opening["ORB_High"], ("ORB_15", "low"): opening["ORB_Low"],
+            ("RSI_14", "line"): ind.rsi(close, 14), ("ATR_14", "line"): ind.atr(frame, 14),
+            ("MACD_12_26_9", "line"): line["macd_line"], ("MACD_12_26_9", "signal"): line["macd_signal"],
+            ("MACD_12_26_9", "histogram"): line["macd_histogram"],
+            ("StochRSI_14", "k"): stoch["stoch_rsi_k"], ("StochRSI_14", "d"): stoch["stoch_rsi_d"],
+            ("ADX_14", "adx"): trend["ADX"], ("ADX_14", "plus"): trend["ADX_plus_di"], ("ADX_14", "minus"): trend["ADX_minus_di"],
+        }  # fmt: skip
+        got = self._values(",".join(dict.fromkeys(ident for ident, _ in want)))
+        for (ident, key), series in want.items():
+            values = got[ident][key]
+            self.assertEqual(len(values), len(self.bars), ident)
+            shown = [(a, float(b)) for a, b in zip(values, series) if a is not None]
+            self.assertGreater(len(shown), 100, ident)
+            for a, b in shown:
+                self.assertAlmostEqual(a, b, delta=0.0001, msg=f"{ident} {key}")
+
+    def test_nothing_is_drawn_where_there_is_nothing_honest_to_draw(self):
+        index = [{**b, "v": 0} for b in self.bars]
+        self.assertEqual(self._values("VWAP", index), {"VWAP": {}})
+        self.assertEqual(self._values("ORB_15", minutes=60), {"ORB_15": {}})
+        self.assertEqual(self._values("ORB_15,VWAP", minutes=1440), {"ORB_15": {}, "VWAP": {}})
+        # No warm-up numbers, and no opening range before it is over.
+        self.assertEqual(self._values("RSI_14")["RSI_14"]["line"][:14], [None] * 14)
+        high = self._values("ORB_15")["ORB_15"]["high"]
+        self.assertEqual(high[75:78], [None] * 3)
+        self.assertEqual(high[78], max(b["h"] for b in self.bars[75:78]))
+
+    def test_only_known_studies_with_sane_numbers(self):
+        self.assertEqual(mc.parse_studies(""), [])
+        self.assertEqual([x[0] for x in mc.parse_studies("EMA_20, EMA_20,EMA_50")], ["EMA_20", "EMA_50"])
+        for bad in (
+            "NOPE_1", "EMA", "EMA_1", "EMA_20.5", "EMA_nan", "EMA_x", "RSI_14_2", "MACD_26_12_9", "BB_20_9",
+            ",".join(f"EMA_{n}" for n in range(2, 30)),
+        ):  # fmt: skip
+            with self.assertRaises(ValueError, msg=bad):
+                mc.parse_studies(bad)
 
 
 class _Client:
@@ -166,6 +228,20 @@ class WhatItAsksDhanFor(unittest.TestCase):
         (half,) = self._ask(client, {"symbol": "NIFTY", "timeframe": "30m"})
         self.assertEqual(client.asked[-1]["candle_type"], "15")
         self.assertEqual(len(half["candles"]), 39)
+
+    def test_the_studies_and_the_volume_come_with_the_candles(self):
+        client = _Client(_bars())
+        five, half_hour, bad = self._ask(
+            client,
+            {"symbol": "NIFTY", "studies": "RSI_14,SMA_50"},
+            {"symbol": "NIFTY", "timeframe": "30m", "studies": "RSI_14"},
+            {"symbol": "NIFTY", "studies": "RSI_0"},
+        )
+        self.assertEqual(sorted(five["studies"]), ["RSI_14", "SMA_50"])
+        self.assertEqual(len(five["studies"]["RSI_14"]["line"]), len(five["candles"]))
+        self.assertEqual({b["v"] for b in five["candles"]}, {1})
+        self.assertEqual(half_hour["candles"][0]["v"], 6)  # the six 5-minute bars it was built from
+        self.assertEqual(bad.status_code, 422)
 
     def test_the_next_day_starts_where_the_axis_carries_on(self):
         (out,) = self._ask(_Client(_bars(start="2026-12-21")), {"symbol": "NIFTY"})
