@@ -1,8 +1,10 @@
 name: CI
 
 on:
+  # A branch is checked by its pull request. Running on its push as well gave
+  # every commit two identical runs.
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
     branches: [main]
 
@@ -49,7 +51,10 @@ jobs:
           pip install ruff==0.4.4 bandit pytest pip-audit==2.10.1
 
       - name: Python dependency vulnerability scan
-        run: pip-audit
+        # CVE-2026-137940: an ImageMath divide in Pillow 13.0.0, with no fixed
+        # release yet (31-Dec-2026). Nothing here uses ImageMath. Take the line
+        # out when Pillow ships a fix. Any other finding still fails the job.
+        run: pip-audit --ignore-vuln CVE-2026-137940
 
       - name: JavaScript dependency vulnerability scan
         run: |
@@ -168,6 +173,7 @@ jobs:
           python -m unittest discover -s "$PWD/tests" -p 'test_gap_carry_paper.py'
           python -m unittest discover -s "$PWD/tests" -p 'test_gap_carry_routes.py'
           python -m unittest discover -s "$PWD/tests" -p 'test_sanctuary.py'
+          python -m unittest discover -s "$PWD/tests" -p 'test_ws_status_json.py'
           # The auto mothers surviving a deploy is the one thing whose failure
           # is silent and costs a trading day. It went stale unnoticed on
           # 2026-08-28 because nothing here ran it.

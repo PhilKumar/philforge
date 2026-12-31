@@ -18,20 +18,6 @@ import threading
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, List, Optional, Tuple
 
-# Phase 4: Fast JSON deserialization for WebSocket tick payloads
-try:
-    import orjson as _json_mod
-
-    _json_loads = _json_mod.loads  # ~5-10x faster than stdlib json.loads
-    _json_dumps = _json_mod.dumps
-    _FAST_JSON = True
-except ImportError:
-    import json as _json_mod
-
-    _json_loads = _json_mod.loads
-    _json_dumps = _json_mod.dumps
-    _FAST_JSON = False
-
 # IST timezone (UTC+5:30) — Dhan operates on Indian market time
 IST = timezone(timedelta(hours=5, minutes=30))
 

@@ -9,35 +9,30 @@ Fixed:
 import asyncio
 import base64
 import contextlib
+import contextvars
 import csv
 import hashlib
 import inspect
 import io
 import json
-import math
-import re
-import shutil
-from copy import deepcopy
-from html import escape as _escape_html
-from urllib.parse import urlparse as _urlparse
-
-try:
-    import orjson as _orjson
-except ImportError:
-    _orjson = None
-import contextvars
 import logging
+import math
 import os
+import re
 import secrets
+import shutil
 import sys
 import tempfile
 import time
 from collections import Counter, defaultdict, deque
+from copy import deepcopy
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import date, datetime, timedelta, timezone
 from datetime import time as dt_time
+from html import escape as _escape_html
 from typing import Any, Dict, List, Mapping, Optional, Sequence
+from urllib.parse import urlparse as _urlparse
 from zoneinfo import ZoneInfo
 
 logging.basicConfig(
@@ -23627,11 +23622,34 @@ def _scalp_ws_snapshot(status: dict) -> dict:
     return {k: v for k, v in status.items() if k not in _SCALP_WS_DROPPED_FIELDS}
 
 
+def _ws_json_default(value):
+    """Dates go out as ISO text, anything else unknown as its own text."""
+    return value.isoformat() if hasattr(value, "isoformat") else str(value)
+
+
+def _ws_without_nan(value):
+    """The same data with NaN and infinity as None: a browser cannot read NaN."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {key: _ws_without_nan(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_ws_without_nan(item) for item in value]
+    return value
+
+
 def _ws_serialize(payload: dict) -> bytes:
-    """Serialize WS payload using orjson (fast) with stdlib json fallback."""
-    if _orjson is not None:
-        return _orjson.dumps(payload)
-    return json.dumps(payload).encode("utf-8")
+    """The status push as JSON bytes.
+
+    Python's own json, not orjson: every orjson release up to 3.13.0 can write
+    past its buffer on ordinary lists (CVE-2026-111186, CVE-2026-120506) and
+    there is no fixed one. This process also runs the live books.
+    """
+    options = {"separators": (",", ":"), "allow_nan": False, "default": _ws_json_default}
+    try:
+        return json.dumps(payload, **options).encode("utf-8")
+    except ValueError:
+        return json.dumps(_ws_without_nan(payload), **options).encode("utf-8")
 
 
 def _engine_legs_snapshot(user_id: int) -> list[dict]:
