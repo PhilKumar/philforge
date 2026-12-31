@@ -45,8 +45,7 @@ async function open(page: Page, live: Record<string, number> = {}) {
     asked.push(q.toString());
     return route.fulfill({ json: payload(q.get('symbol')!, q.get('timeframe')!) });
   });
-  await page.route('**/api/market-charts/prices', (route) => route.fulfill({ json: { status: 'ok', prices: live } }));
-  await page.route('**/api/ticker**', (route) => route.fulfill({ json: { status: 'ok', nifty: { price: 25105, change: 5, pct: 0.02 } } }));
+  await page.route('**/api/market-charts/prices', (route) => route.fulfill({ json: { status: 'ok', prices: live, ticker: { at: 1, rows: { nifty: { price: 25105, change: 5, pct: 0.02 } } } } }));
   await page.route('**/api/scalp/underlyings', (route) => route.fulfill({ json: { status: 'ok', stocks: [{ symbol: 'RELIANCE', lot: 500 }, { symbol: 'M&M', lot: 200 }] } }));
   await login(page);
   await expect(page.locator('#nav-market-charts')).toHaveAttribute('href', '/charts');
@@ -63,9 +62,11 @@ const chart = (page: Page) => page.evaluate(() => {
 });
 
 test('it opens on NIFTY 5m with the levels, the EMA, the Supertrend and the time left', async ({ page }) => {
-  const errors: string[] = [];
+  const errors: string[] = [], quotes: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
+  page.on('request', (r) => { if (page.url().includes('/charts') && r.url().includes('/api/ticker')) quotes.push(r.url()); });
   await open(page);
+  await expect(page.locator('[data-symbol="NIFTY"]')).toContainText('25,105.00');
   await expect(page.locator('#mc-title')).toHaveText('NIFTY 50');
   await expect(page.locator('#mc-state')).toHaveText('Market open');
   const got = await chart(page);
@@ -77,16 +78,16 @@ test('it opens on NIFTY 5m with the levels, the EMA, the Supertrend and the time
   await page.uncheck('[data-study="pivots"]');
   expect((await chart(page)).paint.overlays).toBe(8);
   expect(errors).toEqual([]);
+  expect(quotes).toEqual([]); // the ticker's own address can ask Dhan for a quote
 });
 
 test('the forming candle follows the live price, and a new bar opens on time', async ({ page }) => {
   await open(page, { NIFTY: 25133.5 });
-  const before = (await chart(page)).bars;
   await page.clock.runFor(3000);
   await expect.poll(async () => (await chart(page)).last.c).toBe(25133.5);
   const got = await chart(page);
   // 11:02 is inside the 11:00 bar, which the candles did not hold yet.
-  expect(got.bars).toBe(before + 1);
+  expect(got.bars).toBe(payload('NIFTY', '5m').candles.length + 1);
   expect(got.last.t).toBe(at('2026-12-30T11:00:00'));
   await expect(page.locator('[data-symbol="NIFTY"]')).toContainText('25,133.50');
 });

@@ -27370,12 +27370,16 @@ async def market_chart_candles(
 # The indices the server's price stream may already carry for the books.
 _MARKET_CHART_FEED_IDS = {"NIFTY": 13, "BANKNIFTY": 25, "FINNIFTY": 27, "MIDCPNIFTY": 442}
 _MARKET_CHART_FEED_MAX_AGE_SEC = 5.0
+_MARKET_CHART_TICKER_ROWS = ("nifty", "banknifty", "sensex", "giftnifty", "vix")
+_MARKET_CHART_TICKER_MAX_AGE_SEC = 120.0
 
 
 @app.get("/api/market-charts/prices")
 async def market_chart_prices(request: Request):
-    """Live index prices the server is ALREADY streaming for the books. Asks
-    Dhan nothing and subscribes to nothing: no stream, no price."""
+    """Prices the server ALREADY holds: the books' live stream, and the top
+    bar's last ticker. Asks Dhan nothing and subscribes to nothing. The page
+    must not call /api/ticker itself: that one asks Dhan for a quote whenever
+    its 30-second copy has run out."""
     prices: dict[str, float] = {}
     if _market_feed is not None and _market_feed.is_running:
         ticks = _market_feed.get_all_ltp()
@@ -27387,7 +27391,12 @@ async def market_chart_prices(request: Request):
                 continue
             if abs((now - stamped.replace(tzinfo=None)).total_seconds()) <= _MARKET_CHART_FEED_MAX_AGE_SEC:
                 prices[name] = float(tick["ltp"])
-    return {"status": "ok", "prices": prices}
+    held, at = _ticker_cache["data"], float(_ticker_cache["timestamp"] or 0)
+    ticker = None
+    if held and time.time() - at <= _MARKET_CHART_TICKER_MAX_AGE_SEC:
+        rows = {name: held[name] for name in _MARKET_CHART_TICKER_ROWS if held.get(name)}
+        ticker = {"at": at, "rows": rows}
+    return {"status": "ok", "prices": prices, "ticker": ticker}
 
 
 def _get_scalp_engine(user_id: int | None = None, broker_client: DhanClient | None = None):

@@ -5,6 +5,7 @@ Phil, 2026-12-31: "I need a page like a trading view app with only charts".
 
 import asyncio
 import os
+import time
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -190,6 +191,20 @@ class TheLivePrices(unittest.TestCase):
     def test_no_stream_no_price(self):
         with mock.patch.object(app_module, "_market_feed", None):
             self.assertEqual(asyncio.run(app_module.market_chart_prices(None))["prices"], {})
+
+    def test_the_top_bars_ticker_is_read_never_asked_for(self):
+        rows = {"status": "ok", "nifty": {"price": 25105.0}, "atmCE": {"price": 90.0}}
+        asked = mock.AsyncMock(side_effect=AssertionError("asked the broker"))
+        for age, want in ((10, {"nifty": {"price": 25105.0}}), (600, None)):
+            held = {"data": rows, "timestamp": time.time() - age, "ttl": 30}
+            with (
+                mock.patch.object(app_module, "_market_feed", None),
+                mock.patch.object(app_module, "_ticker_cache", held),
+                mock.patch.object(app_module, "_request_broker_context", asked),
+            ):
+                got = asyncio.run(app_module.market_chart_prices(None))["ticker"]
+            self.assertEqual(got and got["rows"], want)
+        self.assertNotIn("/api/ticker", (ROOT / "static" / "market-charts.js").read_text("utf-8"))
 
 
 class ThePage(unittest.TestCase):

@@ -7,9 +7,9 @@
  * show, the level names and price tags, and the watchlist.
  *
  * WHAT IT ASKS FOR. Candles once in 20 seconds while the market is open (the
- * server shares one Dhan request between every open page), the top bar's own
- * cached ticker once in 30, and the books' price stream every 2 -- which
- * reaches no broker. A hidden tab asks for nothing.
+ * server shares one Dhan request between every open page), and every 2 the
+ * prices the server already holds: the books' stream and the top bar's last
+ * ticker. That one reaches no broker. A hidden tab asks for nothing.
  */
 (function () {
   'use strict';
@@ -365,27 +365,30 @@
     $('mc-watch-btn').setAttribute('aria-expanded', String(open));
   }
 
-  async function fetchTicker() {
-    try {
-      var t = await (await fetch('/api/ticker', { cache: 'no-store' })).json();
-      INDICES.forEach(function (it) {
-        var q = it.tick && t[it.tick];
-        if (q && Number(q.price) > 0) quotes[it.s] = Object.assign({}, quotes[it.s], { price: Number(q.price), change: Number(q.change), pct: Number(q.pct) });
-      });
-      paintWatch();
-    } catch (e) { /* the next one asks again */ }
+  // The top bar's last ticker, when some open PhilForge page has asked for it.
+  // Once it is too old to trust, its prices go: a blank row, not a stale one.
+  var tickerSeen = 0;
+  function takeTicker(ticker) {
+    var at = ticker ? ticker.at : 0;
+    if (at === tickerSeen) return false;
+    tickerSeen = at;
+    INDICES.forEach(function (it) {
+      var q = ticker && it.tick && ticker.rows[it.tick];
+      if (q && Number(q.price) > 0) quotes[it.s] = Object.assign({}, quotes[it.s], { price: Number(q.price), change: Number(q.change), pct: Number(q.pct), ticker: true });
+      else if (quotes[it.s] && quotes[it.s].ticker) delete quotes[it.s];
+    });
+    return true;
   }
-  async function fetchLive() {
+  async function fetchPrices() {
     try {
-      var got = await (await fetch('/api/market-charts/prices', { cache: 'no-store' })).json(), any = false;
+      var got = await (await fetch('/api/market-charts/prices', { cache: 'no-store' })).json(), any = takeTicker(got.ticker), moved = false;
       Object.keys(got.prices || {}).forEach(function (s) {
         var q = quotes[s] = quotes[s] || {}, price = Number(got.prices[s]), base = q.change != null && q.price ? q.price - q.change : 0;
-        q.live = { price: price, at: Date.now() }; q.price = price; any = true;
+        q.live = { price: price, at: Date.now() }; q.price = price; any = moved = true;
         if (base > 0) { q.change = price - base; q.pct = q.change / base * 100; }
       });
-      if (!any) return;
-      if (liveBar()) { _pfChartCanvasRefresh(data, _pfChartCanvasRefreshState()); paintLegend(); }
-      paintWatch();
+      if (moved && liveBar()) { _pfChartCanvasRefresh(data, _pfChartCanvasRefreshState()); paintLegend(); }
+      if (any) paintWatch();
     } catch (e) { /* the candles still refresh */ }
   }
 
@@ -505,13 +508,12 @@
   });
 
   // ── The clock that drives it ────────────────────────────────
-  var tickerAt = 0, liveAt = 0;
+  var pricesAt = 0;
   function beat() {
     $('mc-clock').textContent = new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata' }) + ' IST';
     if (document.hidden) return;
     var now = Date.now(), open = !!(data && data.market_open);
-    if (now - tickerAt >= (open ? 30000 : 120000)) { tickerAt = now; fetchTicker(); }
-    if (open && now - liveAt >= 2000) { liveAt = now; fetchLive(); }
+    if (now - pricesAt >= (open ? 2000 : 30000)) { pricesAt = now; fetchPrices(); }
     if (!busy && now - loadedAt >= (open ? 20000 : 60000)) fetchChart(false);
     else if (open && data) _pfChartCanvasDraw();
   }
