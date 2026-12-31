@@ -929,11 +929,11 @@ function _pfChartCanvasGapCandles(c, p, PAL) {
       if (!isFinite(prevClose) || !isFinite(open) || prevClose === open) continue;
       var x = p.xOf(bar.t), up = open > prevClose;
       var top = p.yOf(Math.max(prevClose, open)), bottom = p.yOf(Math.min(prevClose, open));
-      ctx.fillStyle = up ? PAL.up : PAL.down;
+      ctx.fillStyle = _pfChartCandleColor(d, up, PAL);
       ctx.globalAlpha = 0.22;
       ctx.fillRect(x - (bodyW + 4) / 2, top, bodyW + 4, Math.max(bottom - top, 1));
       ctx.globalAlpha = 0.6;
-      ctx.strokeStyle = up ? PAL.up : PAL.down;
+      ctx.strokeStyle = ctx.fillStyle;
       ctx.lineWidth = 0.8;
       ctx.strokeRect(x - (bodyW + 4) / 2, top, bodyW + 4, Math.max(bottom - top, 1));
       ctx.globalAlpha = 1;
@@ -942,6 +942,9 @@ function _pfChartCanvasGapCandles(c, p, PAL) {
   });
   return count;
 }
+
+// A page with its own settings may send `candle_colors`: {up, down}.
+function _pfChartCandleColor(d, up, PAL) { return (d.candle_colors || {})[up ? 'up' : 'down'] || (up ? PAL.up : PAL.down); }
 
 function _pfChartCanvasCandles(c, p, PAL) {
   var ctx = c.ctx, d = c.data || {}, bodyW = Math.max(Math.min(_pfChartCanvasCandleWidth(d, p) * 0.65, 9), 1);
@@ -952,7 +955,7 @@ function _pfChartCanvasCandles(c, p, PAL) {
   if (!isFinite(first) || !isFinite(last)) { first = 0; last = all.length - 1; }
   _pfChartCanvasClip(ctx, p, function () {
     all.slice(first, last + 1).forEach(function (bar) {
-      var x = p.xOf(bar.t), up = Number(bar.c) >= Number(bar.o), color = up ? PAL.up : PAL.down;
+      var x = p.xOf(bar.t), color = _pfChartCandleColor(d, Number(bar.c) >= Number(bar.o), PAL);
       ctx.strokeStyle = PAL.wick || color; ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(x, p.yOf(bar.h)); ctx.lineTo(x, p.yOf(bar.l)); ctx.stroke();
       var top = p.yOf(Math.max(Number(bar.o), Number(bar.c)));
