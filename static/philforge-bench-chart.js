@@ -642,7 +642,7 @@ function _pfChartCanvasFit(c, initial) {
     lo = Math.min(lo, price);
   });
   var priceSpan = (hi - lo) || Math.max(Math.abs(hi) * 0.02, 1);
-  var padP = priceSpan * 0.06;
+  var padP = priceSpan * (Number(d.fit_pad) || 0.06); // fit_pad: more room for levels, asked for by the Charts page
   return { tMin: iMin, tMax: iMax, pMin: lo - padP, pMax: hi + padP };
 }
 
@@ -780,6 +780,10 @@ function _pfChartCanvasProjection(c) {
   // (payload.padTop), so the plot's first line starts below them.
   var padT = Math.max(18, 26 * c.h / 660, Number((c.data && c.data.padTop) || 0) || 0);
   var padB = Math.max(26, 34 * c.h / 660);
+  // The Charts page has its own gutters: no left lane, and a right one wide
+  // enough for each level's name and price (payload.padL / payload.padR).
+  if (c.data && c.data.padL != null) padL = Math.max(0, Number(c.data.padL) || 0);
+  if (c.data && c.data.padR != null) padR = Math.max(0, Number(c.data.padR) || 0);
   var plotW = Math.max(c.w - padL - padR, 1);
   var fullH = Math.max(c.h - padT - padB, 1);
   // A SUB-PANE IS OPT-IN. Reserving the band unconditionally would move every
@@ -851,6 +855,8 @@ function _pfChartCanvasClip(ctx, p, draw) {
 
 function _pfChartCanvasGridAxes(c, p, PAL) {
   var ctx = c.ctx, d = c.data || {}, candles = d.candles || [];
+  // Opt-in, like onDraw: the Charts page draws round prices and session dates.
+  if (typeof d.drawAxes === 'function') return Number(d.drawAxes(c, p, PAL)) || 0;
   var labels = 0;
   ctx.lineWidth = 1;
   for (var g = 0; g <= 4; g++) {
@@ -907,6 +913,7 @@ function _pfChartCanvasGapCandles(c, p, PAL) {
   var ctx = c.ctx, d = c.data || {}, candles = d.candles || [];
   var bodyW = Math.max(Math.min(_pfChartCanvasCandleWidth(d, p) * 0.65, 9), 1);
   var count = 0;
+  if (d.hide_gaps) return 0; // a daily chart: every bar would carry one
   _pfChartCanvasClip(ctx, p, function () {
     for (var i = 1; i < candles.length; i++) {
       var prev = candles[i - 1], bar = candles[i];
@@ -1692,11 +1699,13 @@ function _pfChartCanvasDrawCrosshair(c, point) {
   ctx.font = '9.5px monospace';
   var priceW = Math.max(ctx.measureText(priceText).width + 10, 42), timeText = _pfChartIst(Math.round(barTime)) + ' IST';
   var timeW = Math.max(ctx.measureText(timeText).width + 10, 84);
-  ctx.fillStyle = PAL.axis;
+  // crossFill: a solid label, for a chart whose price lane is full of tags.
+  var crossFill = (c.data && c.data.crossFill) || '', crossText = crossFill ? '#ffffff' : PAL.fillRing;
+  ctx.fillStyle = crossFill || PAL.axis;
   ctx.fillRect(p.padL + p.plotW + 2, point.y - 8, priceW, 16);
   ctx.fillRect(lineX - timeW / 2, c.h - 20, timeW, 15);
-  _pfChartCanvasText(ctx, priceText, p.padL + p.plotW + 6, point.y + 0.5, PAL.fillRing, 9.5, 'left');
-  _pfChartCanvasText(ctx, timeText, lineX, c.h - 12, PAL.fillRing, 9, 'center');
+  _pfChartCanvasText(ctx, priceText, p.padL + p.plotW + 6, point.y + 0.5, crossText, 9.5, 'left');
+  _pfChartCanvasText(ctx, timeText, lineX, c.h - 12, crossText, 9, 'center');
   ctx.restore();
   // A test seam, like c.paint: where the crosshair was last drawn.
   c.crosshair = { x: lineX, y: point.y, top: p.padT, bottom: lineBottom, label: priceText, pane: inRsi ? 'rsi' : 'price', idx: idx };

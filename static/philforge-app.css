@@ -3665,6 +3665,7 @@
   .nav-tabs > #nav-charts { order: 7; }
   .nav-tabs > #nav-results { order: 8; }
   .nav-tabs > #nav-assets { order: 9; }
+  .nav-tabs > #nav-market-charts { order: 10; text-decoration: none; }
   .nav-tab {
     background: none;
     border: none;

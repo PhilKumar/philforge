@@ -5259,6 +5259,8 @@ async def auth_middleware(request: Request, call_next):
         "/equities",
         "/equities/",
         "/charts-viewer",
+        # The Charts page, like /app, shows the login form when signed out.
+        "/charts",
         "/market-movers",
         "/study-lounge",
         # The sanctuary page does its own session check and redirects an
@@ -6473,6 +6475,15 @@ async def serve_charts_viewer(request: Request):
     return HTMLResponse("<h2>charts.html not found. Place it beside app.py</h2>")
 
 
+@app.get("/charts", response_class=HTMLResponse)
+async def serve_market_charts(request: Request):
+    """The full-screen Charts page (auth-protected)."""
+    user = await _get_page_user(request)
+    if not user:
+        return _render_login_page()
+    return HTMLResponse(_read_frontend_template(os.path.join(_HERE, "market_charts.html")))
+
+
 @app.get("/market-movers", response_class=HTMLResponse)
 async def serve_market_movers(request: Request):
     """Serve the standalone Nifty 50 market movers page (auth-protected)."""
@@ -6673,6 +6684,7 @@ async def robots_txt():
             "Disallow: /app",
             "Disallow: /api/",
             "Disallow: /charts-viewer",
+            "Disallow: /charts",
             "Disallow: /study-lounge",
             "Disallow: /architecture",
             "Disallow: /assets",
@@ -27179,6 +27191,205 @@ async def scalp_underlying_chart(request: Request, underlying: str = "", expiry:
     return payload
 
 
+# ── The Charts page (/charts) ───────────────────────────────────────────────
+# Phil, 2026-12-31: "I need a page like a trading view app with only charts".
+# IT MUST NEVER COST THE BOOKS A PRICE. So:
+#   * candles only, never a quote: Dhan's quote endpoint is the one the strike
+#     scan needs. Live prices come from what the server already holds;
+#   * the candles are kept per series, so any number of open pages and every
+#     indicator setting share one request per 20 seconds in the session, and
+#     one per 5 minutes when it is shut;
+#   * one request at a time, and after a refusal none for a minute: the last
+#     good candles are shown, marked `stale`.
+_MARKET_CHART_TTL_SEC = 20.0
+_MARKET_CHART_SHUT_TTL_SEC = 300.0
+_MARKET_CHART_RETRY_SEC = 60.0
+_MARKET_CHART_MAX_SERIES = 48
+_market_chart_series: dict[tuple, tuple[float, list, str]] = {}
+_market_chart_failed: dict[tuple, tuple[float, str]] = {}
+_market_chart_locks: dict[int, asyncio.Lock] = {}
+
+
+def _market_chart_lock() -> asyncio.Lock:
+    """One for the page, per event loop (a lock belongs to the loop it was first awaited on)."""
+    loop_id = id(asyncio.get_running_loop())
+    if loop_id not in _market_chart_locks:
+        _market_chart_locks.clear()
+        _market_chart_locks[loop_id] = asyncio.Lock()
+    return _market_chart_locks[loop_id]
+
+
+def _market_session_open(session: dict, now: datetime) -> bool:
+    """Is this market trading now? A few minutes' grace lets the last bar settle."""
+    if session["exchange"] == "MCX":
+        if now.weekday() >= 5:
+            return False
+    elif _nse_session_closed(now.date()):
+        return False
+    open_h, open_m = (int(x) for x in session["open"].split(":"))
+    close_h, close_m = (int(x) for x in session["close"].split(":"))
+    minute = now.hour * 60 + now.minute
+    return open_h * 60 + open_m <= minute < close_h * 60 + close_m + 5
+
+
+async def _market_chart_candles(
+    request: Request, name: str, spec: dict, candle_type: str, days: int, session: dict
+) -> tuple[list[dict], str, bool]:
+    """(candles, source, stale) for one series, from memory when that is fresh enough."""
+    key = (str(spec["scrip"]), str(spec["seg"]), candle_type)
+    now = datetime.now(IST)
+    ttl = _MARKET_CHART_TTL_SEC if _market_session_open(session, now) else _MARKET_CHART_SHUT_TTL_SEC
+
+    def held():
+        hit = _market_chart_series.get(key)
+        return hit if hit and time.monotonic() - hit[0] < ttl else None
+
+    hit = held()
+    if hit:
+        return hit[1], hit[2], False
+    async with _market_chart_lock():
+        hit = held()
+        if hit:
+            return hit[1], hit[2], False
+        old = _market_chart_series.get(key)
+        failed = _market_chart_failed.get(key)
+        if failed and time.monotonic() - failed[0] < _MARKET_CHART_RETRY_SEC:
+            if old:
+                return old[1], old[2], True
+            raise HTTPException(status_code=502, detail=failed[1])
+        _user, broker_client, _source = await _request_broker_context(request)
+        if broker_client is None:
+            raise HTTPException(status_code=503, detail="Connect Dhan to load the candles.")
+        today = now.date()
+        try:
+            frame, source = await _chart_candles(
+                request,
+                broker_client,
+                security_id=key[0],
+                exchange_segment=key[1],
+                instrument_type=_SCALP_UNDERLYING_INSTRUMENT.get(spec.get("kind"), "INDEX"),
+                from_date=(today - timedelta(days=days)).isoformat(),
+                to_date=today.isoformat(),
+                candle_type=candle_type,
+            )
+            candles = _frame_to_chart_candles(frame)
+            if not candles:
+                raise RuntimeError("no candles came back")
+        except Exception as exc:
+            _logger.warning("[CHARTS PAGE] %s %s candles failed: %s", name, candle_type, str(exc)[:200])
+            message = f"{spec.get('label') or name} candles did not load. Trying again in a minute."
+            _market_chart_failed[key] = (time.monotonic(), message)
+            if old:
+                return old[1], old[2], True
+            raise HTTPException(status_code=502, detail=message) from exc
+        _market_chart_failed.pop(key, None)
+        if len(_market_chart_series) >= _MARKET_CHART_MAX_SERIES:
+            _market_chart_series.pop(min(_market_chart_series, key=lambda k: _market_chart_series[k][0]), None)
+        _market_chart_series[key] = (time.monotonic(), candles, source)
+        return candles, source, False
+
+
+@app.get("/api/market-charts/candles")
+async def market_chart_candles(
+    request: Request,
+    symbol: str = "NIFTY",
+    timeframe: str = "5m",
+    ema: int = 20,
+    st_period: int = 10,
+    st_multiplier: float = 3.0,
+):
+    """One chart of the Charts page: candles, each day's levels, the EMA and the Supertrend."""
+    name = str(symbol or "").strip().upper()
+    if not _is_scalp_underlying(name):
+        raise HTTPException(status_code=422, detail="Pick an index, a commodity or an F&O stock.")
+    if not (2 <= ema <= 200 and 2 <= st_period <= 100 and 0.5 <= st_multiplier <= 10):
+        raise HTTPException(status_code=422, detail="EMA 2-200, Supertrend period 2-100 and multiplier 0.5-10.")
+    tf, candle_type, minutes, days = _market_charts.timeframe(timeframe)
+    try:
+        spec = await asyncio.to_thread(_ob.underlying_spec, name)
+    except _ob.OptionBuilderError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    session = _scalp_session(name, options=False)
+    candles, source, stale = await _market_chart_candles(request, name, spec, candle_type, days, session)
+    open_hm = tuple(int(x) for x in session["open"].split(":"))
+    close_hm = tuple(int(x) for x in session["close"].split(":"))
+    if tf == "1d":
+        try:
+            five = _market_charts.TIMEFRAMES["5m"]
+            bars, _src, _old = await _market_chart_candles(request, name, spec, five[0], five[2], session)
+            candles = _market_charts.with_today(candles, bars)
+        except HTTPException:
+            pass  # the finished days are still worth showing
+    elif str(minutes) != candle_type:
+        candles = _regroup_chart_candles(candles, minutes, open_hm)
+
+    def build() -> dict:
+        trend = _market_charts.supertrend_points(candles, st_period, st_multiplier)
+        out = {
+            "ema": _market_charts.ema_points(candles, ema),
+            "supertrend": trend["points"],
+            "flips": trend["flips"],
+            "sessions": [] if tf == "1d" else _market_charts.sessions(candles, close_hm),
+            "next_session": None,
+            **_market_charts.last_and_change(candles),
+        }
+        if tf == "1d":
+            return out
+        nxt = _chart_next_day_cpr(candles, name, minutes, options=False)
+        if nxt["overlays"]:
+            last_day = _market_charts.day_of(candles[-1]["t"])
+            # Placed by the next session's own clock, which the chart's axis
+            # carries on from past the last bar.
+            width = nxt["future_bars"] - nxt["future_gap"]
+            out["next_session"] = {
+                "start": nxt["future_t0"],
+                "end": nxt["future_t0"] + width * minutes * 60,
+                "levels": _market_charts.day_levels([b for b in candles if _market_charts.day_of(b["t"]) == last_day]),
+                "future_bars": nxt["future_bars"],
+                "future_gap": nxt["future_gap"],
+                "future_t0": nxt["future_t0"],
+            }
+        return out
+
+    built = await asyncio.to_thread(build)
+    return {
+        "status": "ok",
+        "symbol": name,
+        "label": spec.get("label") or name,
+        "exchange": session["exchange"],
+        "timeframe": tf,
+        "session": session,
+        "market_open": _market_session_open(session, datetime.now(IST)),
+        "candles": candles,
+        "candle_source": source,
+        "stale": stale,
+        **built,
+    }
+
+
+# The indices the server's price stream may already carry for the books.
+_MARKET_CHART_FEED_IDS = {"NIFTY": 13, "BANKNIFTY": 25, "FINNIFTY": 27, "MIDCPNIFTY": 442}
+_MARKET_CHART_FEED_MAX_AGE_SEC = 5.0
+
+
+@app.get("/api/market-charts/prices")
+async def market_chart_prices(request: Request):
+    """Live index prices the server is ALREADY streaming for the books. Asks
+    Dhan nothing and subscribes to nothing: no stream, no price."""
+    prices: dict[str, float] = {}
+    if _market_feed is not None and _market_feed.is_running:
+        ticks = _market_feed.get_all_ltp()
+        now = datetime.now(IST).replace(tzinfo=None)
+        for name, security_id in _MARKET_CHART_FEED_IDS.items():
+            tick = ticks.get(security_id) or {}
+            stamped = tick.get("time")
+            if not stamped or float(tick.get("ltp") or 0) <= 0:
+                continue
+            if abs((now - stamped.replace(tzinfo=None)).total_seconds()) <= _MARKET_CHART_FEED_MAX_AGE_SEC:
+                prices[name] = float(tick["ltp"])
+    return {"status": "ok", "prices": prices}
+
+
 def _get_scalp_engine(user_id: int | None = None, broker_client: DhanClient | None = None):
     if not _HAS_SCALP:
         raise HTTPException(status_code=503, detail="scalp.py not available")
@@ -29665,6 +29876,7 @@ async def get_expiry_list(symbol: str):
 # and margin come from Dhan through option_builder.py; the payoff is drawn in
 # the browser. Paper baskets live per user in app_state; live baskets are real
 # orders, one authenticator confirm per basket (auth: broker_order).
+import market_charts as _market_charts
 import option_builder as _ob
 
 _ob_chains = _ob.ChainCache()

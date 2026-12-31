@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0,viewport-fit=cover">
+<meta name="theme-color" content="#08111b">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="format-detection" content="telephone=no">
+<title>PhilForge — Charts</title>
+<link rel="icon" href="/static/pwa-icons/favicon-32.png?v=__ASSET_VERSION__" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="/static/pwa-icons/apple-touch-icon.png?v=__ASSET_VERSION__">
+<link rel="manifest" href="/manifest.webmanifest?v=__ASSET_VERSION__">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<script src="/static/pwa.js?v=__ASSET_VERSION__" defer></script>
+<script src="/static/philforge-appearance.js?v=__ASSET_VERSION__"></script>
+<script src="/static/philforge-theme.js?v=__ASSET_VERSION__"></script>
+<link rel="stylesheet" href="/static/market-charts.css?v=__ASSET_VERSION__">
+</head>
+<body>
+<div class="mc-app" id="mc-app">
+  <header class="mc-top">
+    <a class="mc-home" href="/app" title="Back to PhilForge" aria-label="Back to PhilForge">
+      <img src="/static/pwa-icons/favicon-32.png?v=__ASSET_VERSION__" alt="" width="22" height="22">
+    </a>
+    <button class="mc-symbol" id="mc-symbol" type="button" title="Change symbol">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+      <strong id="mc-symbol-name">NIFTY</strong>
+    </button>
+    <div class="mc-tfs" id="mc-tfs" role="radiogroup" aria-label="Timeframe"></div>
+    <div class="mc-pop-wrap">
+      <button class="mc-btn" id="mc-ind-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="mc-ind">Indicators</button>
+      <div class="mc-pop" id="mc-ind" hidden></div>
+    </div>
+    <span class="mc-grow"></span>
+    <button class="mc-btn mc-icon" id="mc-theme" type="button" title="Light or dark" aria-label="Light or dark">
+      <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></svg>
+    </button>
+    <button class="mc-btn mc-icon" id="mc-full" type="button" title="Full screen" aria-label="Full screen">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+    </button>
+    <button class="mc-btn mc-icon" id="mc-watch-btn" type="button" title="Watchlist" aria-label="Watchlist" aria-controls="mc-watch">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M14.5 4v16M17 8h1M17 12h1"/></svg>
+    </button>
+  </header>
+
+  <nav class="mc-tools" aria-label="Drawing tools">
+    <button class="mc-tool" type="button" data-tool="" title="Cross-hair" aria-label="Cross-hair"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v7M12 14v7M3 12h7M14 12h7"/></svg></button>
+    <button class="mc-tool" type="button" data-tool="line" title="Trend line" aria-label="Trend line"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 17.5 17.5 6.5"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/></svg></button>
+    <button class="mc-tool" type="button" data-tool="fib" title="Fib retracement" aria-label="Fib retracement"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 10h18M3 14h18M3 19h18"/></svg></button>
+    <button class="mc-tool" type="button" id="mc-magnet" title="Magnet: stick to the candle" aria-label="Magnet" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4v8a7 7 0 0 0 14 0V4h-4v8a3 3 0 0 1-6 0V4zM5 8h4M15 8h4"/></svg></button>
+    <button class="mc-tool" type="button" id="mc-undo" title="Undo the last drawing change" aria-label="Undo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5 4 9l4 4"/><path d="M4 9h10a5 5 0 0 1 0 10h-4"/></svg></button>
+    <button class="mc-tool" type="button" id="mc-clear" title="Clear this chart's drawings" aria-label="Clear drawings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></button>
+  </nav>
+
+  <main class="mc-main">
+    <div class="mc-legend" aria-live="off">
+      <div class="mc-legend-top"><strong id="mc-title">NIFTY</strong> <span id="mc-sub"></span> <span class="mc-chip" id="mc-state"></span></div>
+      <div class="mc-ohlc" id="mc-ohlc"></div>
+      <div class="mc-studies" id="mc-studies"></div>
+    </div>
+    <div class="mc-chart" id="mc-chart"></div>
+    <div class="mc-message" id="mc-message" role="status" hidden></div>
+  </main>
+
+  <aside class="mc-watch" id="mc-watch" aria-label="Watchlist">
+    <div class="mc-watch-head"><strong>Watchlist</strong><button class="mc-btn mc-icon" id="mc-add" type="button" title="Add a stock" aria-label="Add a stock">+</button></div>
+    <div class="mc-watch-cols" aria-hidden="true"><span>Symbol</span><span>Last</span><span>Chg</span><span>Chg%</span></div>
+    <div class="mc-watch-list" id="mc-watch-list"></div>
+  </aside>
+
+  <footer class="mc-foot"><span id="mc-foot-note"></span><span class="mc-grow"></span><span id="mc-clock"></span></footer>
+</div>
+
+<dialog class="mc-search" id="mc-search" aria-label="Find a symbol">
+  <input id="mc-search-input" type="text" placeholder="NIFTY, CRUDEOIL, or any F&amp;O stock" autocomplete="off" spellcheck="false" aria-label="Symbol">
+  <div class="mc-search-list" id="mc-search-list"></div>
+</dialog>
+
+<script src="/static/philforge-bench-chart.js?v=__ASSET_VERSION__"></script>
+<script src="/static/market-charts.js?v=__ASSET_VERSION__"></script>
+</body>
+</html>

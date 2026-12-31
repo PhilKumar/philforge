@@ -740,7 +740,7 @@ test('Desktop nav stands down the left and folds to its icons', async ({ page })
   const open = await rail();
   expect(open.position).toBe('fixed');
   expect(open.columns).toBe(1);
-  expect(open.labels).toBe(9);
+  expect(open.labels).toBe(10);
   // In line with the header (Phil: "Make it sync"): the menu on the header's
   // left edge, the page on the ticker panel's.
   expect(open.navLeft).toBe(open.headerLeft);
