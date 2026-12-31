@@ -46,19 +46,47 @@
     { id: 'atr', name: 'ATR', color: '#b45309', key: 'ATR', pane: true, set: [['Length', 2, 100, 1]] }
   ];
   var ORANGE = '#ff9800';
-  var OPENING = { ib1: { name: '1H IB', color: '#64748b' }, ib4: { name: '4H IB', color: '#7e57c2' } };
-  // Above 15 minutes the levels are the week's, and on D the month's, on W the year's.
-  var SPAN = { week: { note: 'Weekly pivots', letter: 'W' }, month: { note: 'Monthly pivots', letter: 'M' }, year: { note: 'Yearly pivots', letter: 'Y' } };
-  var MA = { ema: [BLUE, '#f59e0b', '#ab47bc', '#0891b2'], sma: [ORANGE, '#ec4899', '#65a30d', '#6366f1'] };
+  var OPENING = { ib1: '1H IB', ib4: '4H IB' };
+  // On "Auto" the levels are the day's up to 15 minutes, the week's above it,
+  // the month's on D and the year's on W: the "Auto" of Phil's own script.
+  var SPAN = { day: { note: 'Daily pivots', letter: 'D' }, week: { note: 'Weekly pivots', letter: 'W' }, month: { note: 'Monthly pivots', letter: 'M' }, quarter: { note: 'Quarterly pivots', letter: 'Q' }, year: { note: 'Yearly pivots', letter: 'Y' } };
+  var LEVEL_SETS = ['cpr', 'pivots', 'mids', 'pd']; // these four share one period
+  // Every line a study draws: [key, name, colour, width, dash]; a colour of
+  // null is the candles' own. What the viewer changes is kept over these.
+  var DASHES = [[], [6, 4], [2, 3]], DASH_NAMES = ['Solid', 'Dashed', 'Dotted'];
+  var WIDTHS = [[1, 'Thin'], [1.6, 'Normal'], [2.4, 'Thick'], [3.6, 'Extra thick']];
+  function rows(color, keys, width, dash) { return keys.map(function (k) { return [k, k, color, width, dash]; }); }
+  var LOOKS = {
+    cpr: [['TC', 'TC', BLUE, 1.1], ['P', 'Pivot (P)', PIVOT, 1.1], ['BC', 'BC', BLUE, 1.1]],
+    pivots: rows(RED, ['R1', 'R2', 'R3', 'R4', 'R5'], 1.1).concat(rows(GREEN, ['S1', 'S2', 'S3', 'S4', 'S5'], 1.1)),
+    mids: rows(RED, ['R0.5', 'R1.5', 'R2.5', 'R3.5'], 0.9, 2).concat(rows(GREEN, ['S0.5', 'S1.5', 'S2.5', 'S3.5'], 0.9, 2)),
+    pd: [['PDH', 'Previous high', GREY, 0.9, 2], ['PDL', 'Previous low', GREY, 0.9, 2]],
+    ib1: [['high', 'High', '#64748b', 1.1, 1], ['low', 'Low', '#64748b', 1.1, 1]],
+    ib4: [['high', 'High', '#7e57c2', 1.1, 1], ['low', 'Low', '#7e57c2', 1.1, 1]],
+    cpr1: [['mid', 'CPR', '#0891b2', 1.8], ['r', 'R1 to R4', RED, 0.9], ['s', 'S1 to S4', GREEN, 0.9]],
+    cpr4: [['mid', 'CPR', '#c026d3', 1.8], ['r', 'R1 to R4', RED, 0.9], ['s', 'S1 to S4', GREEN, 0.9]],
+    st: [['up', 'Up trend', '#4caf50', 1.6], ['down', 'Down trend', '#ff5252', 1.6]],
+    ema: [BLUE, '#f59e0b', '#ab47bc', '#0891b2'].map(function (c, i) { return [String(i), 'EMA ' + (i + 1), c, 1.4]; }),
+    sma: [ORANGE, '#ec4899', '#65a30d', '#6366f1'].map(function (c, i) { return [String(i), 'SMA ' + (i + 1), c, 1.4]; }),
+    bb: [['upper', 'Upper', '#26a69a', 1.3], ['middle', 'Middle', '#26a69a', 1, 1], ['lower', 'Lower', '#26a69a', 1.3]],
+    vwap: [['line', 'VWAP', '#ab47bc', 1.6]],
+    orb: [['high', 'High', '#d97706', 1.5], ['low', 'Low', '#d97706', 1.5]],
+    vol: [['up', 'Up candle', null], ['down', 'Down candle', null]],
+    rsi: [['line', 'RSI', '#7e57c2', 1.5]],
+    macd: [['line', 'MACD', BLUE, 1.5], ['signal', 'Signal', ORANGE, 1.5], ['up', 'Bars above 0', null], ['down', 'Bars below 0', null]],
+    srsi: [['k', 'K', BLUE, 1.5], ['d', 'D', ORANGE, 1.5]],
+    adx: [['adx', 'ADX', '#e11d48', 1.5], ['plus', '+DI', GREEN, 1.5], ['minus', '\u2212DI', '#fb923c', 1.5]],
+    atr: [['line', 'ATR', '#b45309', 1.5]]
+  };
   // What a pane under the chart holds: the study's lines, its fixed scale (or
   // null to fit what is on screen) and its guide lines.
   var PANES = {
     vol: { bars: 'v', floor: 0 },
-    rsi: { lines: [['line', '#7e57c2']], scale: [0, 100], guides: [70, 50, 30] },
-    macd: { bars: 'histogram', lines: [['line', BLUE], ['signal', ORANGE]], guides: [0] },
-    srsi: { lines: [['k', BLUE], ['d', ORANGE]], scale: [0, 100], guides: [80, 50, 20] },
-    adx: { lines: [['adx', '#e11d48'], ['plus', GREEN], ['minus', '#fb923c']], floor: 0, guides: [25] },
-    atr: { lines: [['line', '#b45309']] }
+    rsi: { lines: ['line'], scale: [0, 100], guides: [70, 50, 30] },
+    macd: { bars: 'histogram', lines: ['line', 'signal'], guides: [0] },
+    srsi: { lines: ['k', 'd'], scale: [0, 100], guides: [80, 50, 20] },
+    adx: { lines: ['adx', 'plus', 'minus'], floor: 0, guides: [25] },
+    atr: { lines: ['line'] }
   };
   // The Fib sets of the Scalp chart, and TradingView's own.
   var FIBS = {
@@ -70,12 +98,7 @@
   var FIB_COLORS = { 0: GREY, 0.236: RED, 0.25: '#22d3ee', 0.382: '#f59e0b', 0.5: GREEN, 0.618: '#14b8a6', 0.75: '#22d3ee', 0.786: BLUE, 1: GREY, 2: '#fb923c', 4: '#a78bfa', 8: '#f472b6' };
   var INKS = [BLUE, RED, GREEN, '#f59e0b', '#ab47bc', '#7c8799'];
   var LEVELS = [];
-  [['TC', 'cpr', BLUE], ['P', 'cpr', PIVOT], ['BC', 'cpr', BLUE], ['PDH', 'pd', GREY], ['PDL', 'pd', GREY]]
-    .forEach(function (row) { LEVELS.push({ k: row[0], group: row[1], color: row[2] }); });
-  for (var n = 1; n <= 5; n++) {
-    LEVELS.push({ k: 'R' + n, group: 'pivots', color: RED }, { k: 'S' + n, group: 'pivots', color: GREEN });
-    if (n < 5) LEVELS.push({ k: 'R' + (n - 1) + '.5', group: 'mids', color: RED }, { k: 'S' + (n - 1) + '.5', group: 'mids', color: GREEN });
-  }
+  ['cpr', 'pd', 'pivots', 'mids'].forEach(function (group) { LOOKS[group].forEach(function (row) { LEVELS.push({ k: row[0], group: group }); }); });
 
   // ── What the viewer chose, kept in this browser ─────────────
   function load(key, fallback) {
@@ -84,11 +107,18 @@
   function save(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* private window */ } }
 
   var kept = load('pf-charts', {});
+  var DEFAULTS = {
+    list: { ema: [20], sma: [50] }, set: { bb: [20, 2], orb: [15], rsi: [14], macd: [12, 26, 9], srsi: [14], adx: [14], atr: [14] },
+    piv: { span: 'auto', back: 15, next: true, names: true, prices: true }, stPeriod: 10, stMult: 3, stTags: true
+  };
+  function copy(x) { return JSON.parse(JSON.stringify(x)); }
   var state = {
     symbol: String(kept.symbol || 'NIFTY'), tf: TFS.indexOf(kept.tf) >= 0 ? kept.tf : '5m',
     on: Object.assign({ cpr: true, pivots: true, mids: true, pd: true, ib1: true, ema: true, st: true }, kept.on),
-    list: Object.assign({ ema: [Number(kept.ema) || 20], sma: [50] }, kept.list),
-    set: Object.assign({ bb: [20, 2], orb: [15], rsi: [14], macd: [12, 26, 9], srsi: [14], adx: [14], atr: [14] }, kept.set),
+    list: Object.assign(copy(DEFAULTS.list), Number(kept.ema) ? { ema: [Number(kept.ema)] } : null, kept.list),
+    set: Object.assign(copy(DEFAULTS.set), kept.set),
+    // style: {study: {line: {color, width, dash, show}}}, only what was changed; hide: {study: [timeframes]}.
+    style: Object.assign({}, kept.style), hide: Object.assign({}, kept.hide), piv: Object.assign(copy(DEFAULTS.piv), kept.piv), stTags: kept.stTags !== false,
     paneShare: Number(kept.paneShare) || 0, fib: FIBS[kept.fib] ? kept.fib : 'tv', stPeriod: Number(kept.stPeriod) || 10, stMult: Number(kept.stMult) || 3,
     magnet: !!kept.magnet, watch: kept.watch !== false, mine: Array.isArray(kept.mine) ? kept.mine.map(String) : []
   };
@@ -103,11 +133,19 @@
   var data = null, request = 0, loadedAt = 0, busy = false, hover = null;
   var quotes = {}, stocks = [], stocksAsked = false, undo = [], redo = [], again = false;
 
+  // Is it on, and not hidden on this timeframe?
+  function shown(id) { return !!state.on[id] && (state.hide[id] || []).indexOf(state.tf) < 0; }
+  function look(id, k) {
+    var base = LOOKS[id].find(function (row) { return row[0] === k; }), own = (state.style[id] || {})[k] || {};
+    return { color: own.color || base[2], width: own.width || base[3], dash: DASHES[own.dash != null ? own.dash : base[4] || 0], show: own.show !== false };
+  }
+  function nextOf(d) { return state.piv.next ? d.next_session : null; }
+  function barInk(id, up) { var l = look(id, up ? 'up' : 'down'), PAL = _pfChartPalette(); return l.show ? l.color || (up ? PAL.up : PAL.down) : null; }
   function studyId(id) { var s = STUDIES.find(function (x) { return x.id === id; }); return [s.key].concat(state.set[id] || []).join('_'); }
   function studyIds() {
     var out = [];
-    ['ema', 'sma'].forEach(function (id) { if (state.on[id]) state.list[id].forEach(function (n) { out.push(id.toUpperCase() + '_' + n); }); });
-    STUDIES.forEach(function (s) { if (s.key && state.on[s.id]) out.push(studyId(s.id)); });
+    ['ema', 'sma'].forEach(function (id) { if (shown(id)) state.list[id].forEach(function (n) { out.push(id.toUpperCase() + '_' + n); }); });
+    STUDIES.forEach(function (s) { if (s.key && shown(s.id)) out.push(studyId(s.id)); });
     return out;
   }
   // One study's line, a value (or null) for each candle.
@@ -144,7 +182,7 @@
     if (fresh) { paintBar(null); panesKey = ''; $('mc-panes').replaceChildren(); data = null; hover = null; _pfChartCanvasTeardown(); $('mc-chart').replaceChildren(); message('Loading ' + state.symbol + '…'); paintLegend(); }
     try {
       var res = await fetch('/api/market-charts/candles?' + new URLSearchParams({
-        symbol: state.symbol, timeframe: state.tf, studies: studyIds().join(','), cpr: STUDIES.filter(function (s) { return s.cpr && state.on[s.id]; }).map(function (s) { return s.cpr; }).join(','), st_period: state.stPeriod, st_multiplier: state.stMult
+        symbol: state.symbol, timeframe: state.tf, studies: studyIds().join(','), cpr: STUDIES.filter(function (s) { return s.cpr && shown(s.id); }).map(function (s) { return s.cpr; }).join(','), pivots: state.piv.span, pivots_back: state.piv.back, st_period: state.stPeriod, st_multiplier: state.stMult
       }), { credentials: 'same-origin', cache: 'no-store' });
       var got = await res.json().catch(function () { return {}; });
       if (mine !== request) return;
@@ -175,38 +213,39 @@
   // The payload the renderer draws, built from the server's numbers and the
   // indicators switched on.
   function dress(d) {
-    var narrow = window.innerWidth <= 860, next = d.next_session;
+    var narrow = window.innerWidth <= 860, next = nextOf(d);
     d.overlays = [];
     (d.sessions || []).concat(next ? [next] : []).forEach(function (s) {
       LEVELS.forEach(function (lv) {
-        if (!state.on[lv.group] || s.levels[lv.k] == null) return;
-        var dotted = lv.group === 'mids' || lv.group === 'pd';
+        var l = look(lv.group, lv.k);
+        if (!shown(lv.group) || !l.show || s.levels[lv.k] == null) return;
         d.overlays.push({
-          color: lv.color, dash: dotted ? [2, 3] : [], width: dotted ? 0.9 : 1.1, opacity: lv.group === 'mids' ? 0.6 : 0.85,
+          color: l.color, dash: l.dash, width: l.width, opacity: lv.group === 'mids' ? 0.6 : 0.85,
           points: [{ t: s.start, price: s.levels[lv.k] }, { t: s.end, price: s.levels[lv.k] }]
         });
       });
     });
-    function level(color, width, dash, opacity, s, price) {
-      d.overlays.push({ color: color, width: width, dash: dash, opacity: opacity, points: [{ t: s.start, price: price }, { t: s.end, price: price }] });
+    function level(l, opacity, s, price) {
+      if (l.show) d.overlays.push({ color: l.color, width: l.width, dash: l.dash, opacity: opacity, points: [{ t: s.start, price: price }, { t: s.end, price: price }] });
     }
     (d.openings || []).forEach(function (s) {
-      if (state.on[s.id]) [s.high, s.low].forEach(function (price) { level(OPENING[s.id].color, 1.1, [6, 4], 0.9, s, price); });
+      if (shown(s.id)) ['high', 'low'].forEach(function (k) { level(look(s.id, k), 0.9, s, s[k]); });
     });
     STUDIES.forEach(function (s) {
-      if (s.cpr && state.on[s.id]) ((d.extra_cpr || {})[s.cpr] || []).forEach(function (part) {
+      if (s.cpr && shown(s.id)) ((d.extra_cpr || {})[s.cpr] || []).forEach(function (part) {
         Object.keys(part.levels).forEach(function (k) {
           var middle = k === 'P' || k === 'TC' || k === 'BC';
-          level(middle ? s.color : k[0] === 'R' ? RED : GREEN, middle ? 1.8 : 0.9, [], middle ? 0.8 : 0.5, part, part.levels[k]);
+          level(look(s.id, middle ? 'mid' : k[0] === 'R' ? 'r' : 's'), middle ? 0.8 : 0.5, part, part.levels[k]);
         });
       });
     });
     var was = data;
     data = d; // values() reads the payload being dressed
-    function curve(list, color, width, daily, dash) {
+    function curve(list, l, daily) {
+      if (!l.show) return;
       // A day's own line (VWAP, the opening range) stops at its last bar.
       var run = [], day = null;
-      function flush() { if (run.length > 1) d.overlays.push({ color: color, width: width, dash: dash || [], points: run }); run = []; }
+      function flush() { if (run.length > 1) d.overlays.push({ color: l.color, width: l.width, dash: l.dash, points: run }); run = []; }
       list.forEach(function (v, i) {
         var t = d.candles[i] && d.candles[i].t, on = daily && t != null ? pfChartIstDay(t) : 0;
         if (v == null || t == null || on !== day) flush();
@@ -216,12 +255,12 @@
       flush();
     }
     ['ema', 'sma'].forEach(function (id) {
-      if (state.on[id]) state.list[id].forEach(function (n, i) { curve(values(id.toUpperCase() + '_' + n, 'line'), MA[id][i % 4], 1.4); });
+      if (shown(id)) state.list[id].forEach(function (n, i) { curve(values(id.toUpperCase() + '_' + n, 'line'), look(id, String(i))); });
     });
-    if (state.on.bb) ['upper', 'middle', 'lower'].forEach(function (k) { curve(values(studyId('bb'), k), '#26a69a', k === 'middle' ? 1 : 1.3, false, k === 'middle' ? [4, 3] : []); });
-    if (state.on.vwap) curve(values('VWAP', 'line'), '#ab47bc', 1.6, true);
-    if (state.on.orb) ['high', 'low'].forEach(function (k) { curve(values(studyId('orb'), k), '#d97706', 1.5, true); });
-    d.panes = STUDIES.filter(function (s) { return s.pane && state.on[s.id] && (s.id !== 'vol' || d.candles.some(function (b) { return b.v; })); }).map(function (s) {
+    if (shown('bb')) ['upper', 'middle', 'lower'].forEach(function (k) { curve(values(studyId('bb'), k), look('bb', k)); });
+    if (shown('vwap')) curve(values('VWAP', 'line'), look('vwap', 'line'), true);
+    if (shown('orb')) ['high', 'low'].forEach(function (k) { curve(values(studyId('orb'), k), look('orb', k), true); });
+    d.panes = STUDIES.filter(function (s) { return s.pane && shown(s.id) && (s.id !== 'vol' || d.candles.some(function (b) { return b.v; })); }).map(function (s) {
       var id = s.key ? studyId(s.id) : 'v';
       return { id: s.id, name: s.key ? s.name.split(',')[0] + ' ' + (state.set[s.id] || []).join(', ') : s.name, values: s.key ? (d.studies || {})[id] || {} : { v: d.candles.map(function (b) { return b.v == null ? null : b.v; }) } };
     });
@@ -229,9 +268,9 @@
     d.rsiPaneH = state.paneShare * d.panes.length;
     d.onRsiResize = function (h) { state.paneShare = h / Math.max(d.panes.length, 1); keep(); };
     d.drawPanes = drawPanes; d.paneLabel = paneLabel;
-    d.indicators = state.on.st && Array.isArray(d.supertrend) && d.supertrend.length ? { supertrend: d.supertrend, atr_period: state.stPeriod, multiplier: state.stMult } : null;
+    d.indicators = shown('st') && Array.isArray(d.supertrend) && d.supertrend.length ? { supertrend: d.supertrend, atr_period: state.stPeriod, multiplier: state.stMult, up: look('st', 'up'), down: look('st', 'down') } : null;
     if (next) { d.future_bars = next.future_bars; d.future_gap = next.future_gap; d.future_t0 = next.future_t0; }
-    else d.future_bars = 6;
+    else { d.future_bars = 6; delete d.future_gap; delete d.future_t0; }
     d.entries = []; d.exits = [];
     d.fit_bars = narrow ? Math.round(FIT_BARS[d.timeframe] * 0.45) : FIT_BARS[d.timeframe];
     d.fit_pad = 0.22; d.hide_gaps = byDay(d.timeframe);
@@ -324,30 +363,38 @@
     return count;
   }
 
+  // White words, or dark ones on a colour too light to carry white.
+  function inkOn(fill) {
+    var n = parseInt(String(fill).slice(1), 16);
+    return ((n >> 16) * 0.299 + (n >> 8 & 255) * 0.587 + (n & 255) * 0.114) / 255 > 0.68 ? '#131722' : '#ffffff';
+  }
+  // The lines' own light shades are too light behind white words.
+  var DEEP = { '#7c8799': '#4b5563', '#4caf50': '#2e8b3d', '#ff5252': '#e0313f' };
+  function deep(color) { return DEEP[color] || color; }
   function tagBox(ctx, x, y, str, fill, width) {
     ctx.fillStyle = fill; ctx.fillRect(x, y - 7.5, width, 15);
-    text(ctx, str, x + 5, y + 0.5, '#ffffff', 'left', '600 10px "JetBrains Mono", monospace');
+    text(ctx, str, x + 5, y + 0.5, inkOn(fill), 'left', '600 10px "JetBrains Mono", monospace');
   }
 
   function levelName(k) { var span = data && SPAN[data.pivot_span]; return span && k.slice(0, 2) === 'PD' ? 'P' + span.letter + k[2] : k; }
   function drawTags(p, c) {
     if (!data) return;
     var ctx = c.ctx, right = p.padL + p.plotW, bars = data.candles, last = bars[bars.length - 1], PAL = _pfChartPalette();
-    var all = (data.sessions || []).concat(data.next_session ? [data.next_session] : []), newest = all[all.length - 1];
+    var all = (data.sessions || []).concat(nextOf(data) ? [nextOf(data)] : []), newest = all[all.length - 1];
     ctx.save();
     ctx.beginPath(); ctx.rect(p.padL, p.padT, p.plotW, p.plotH); ctx.clip();
     // Each day's level names, at the start of its lines.
-    all.forEach(function (s) {
+    if (state.piv.names) all.forEach(function (s) {
       var x0 = p.xOf(s.start), x1 = p.xOf(s.end);
       if (x1 < p.padL + 30 || x0 > right || x1 - x0 < 90) return;
       var taken = [];
       LEVELS.forEach(function (lv) {
-        var price = s.levels[lv.k];
-        if (!state.on[lv.group] || price == null || !p.inPrice(price)) return;
+        var price = s.levels[lv.k], l = look(lv.group, lv.k);
+        if (!shown(lv.group) || !l.show || price == null || !p.inPrice(price)) return;
         var y = p.yOf(price) - 7;
         if (taken.some(function (t) { return Math.abs(t - y) < 11; })) return;
         taken.push(y);
-        text(ctx, levelName(lv.k), Math.max(x0, p.padL) + 4, y, lv.color, 'left', '10px "JetBrains Mono", monospace');
+        text(ctx, levelName(lv.k), Math.max(x0, p.padL) + 4, y, l.color, 'left', '10px "JetBrains Mono", monospace');
       });
     });
     function named(words, color, s, price) {
@@ -356,21 +403,21 @@
       text(ctx, words, Math.min(x1, right) - 4, p.yOf(price) - 7, color, 'right', '10px "JetBrains Mono", monospace');
     }
     (data.openings || []).forEach(function (s) {
-      var o = OPENING[s.id];
-      if (state.on[s.id]) { named(o.name + 'H', o.color, s, s.high); named(o.name + 'L', o.color, s, s.low); }
+      if (shown(s.id)) ['high', 'low'].forEach(function (k) { var l = look(s.id, k); if (l.show) named(OPENING[s.id] + k[0].toUpperCase(), l.color, s, s[k]); });
     });
     STUDIES.forEach(function (s) {
-      if (s.cpr && state.on[s.id]) ((data.extra_cpr || {})[s.cpr] || []).forEach(function (part) { named(s.cpr / 60 + 'H CPR', s.color, part, Math.max(part.levels.TC, part.levels.P)); });
+      if (s.cpr && shown(s.id) && look(s.id, 'mid').show) ((data.extra_cpr || {})[s.cpr] || []).forEach(function (part) { named(s.cpr / 60 + 'H CPR', look(s.id, 'mid').color, part, Math.max(part.levels.TC, part.levels.P)); });
     });
-    if (state.on.st) (data.flips || []).forEach(function (f) {
+    if (shown('st') && state.stTags) (data.flips || []).forEach(function (f) {
       var x = p.xOf(f.t), bar = _pfChartCanvasBarAt(c, f.t);
       if (!bar || x < p.padL - 20 || x > right + 20) return;
       var buy = f.side === 'buy', tip = buy ? Math.max(p.yOf(bar.l), p.yOf(f.price)) + 3 : Math.min(p.yOf(bar.h), p.yOf(f.price)) - 3;
       var dir = buy ? 1 : -1, mid = tip + dir * 13;
-      ctx.fillStyle = buy ? '#2e8b3d' : '#e0313f';
+      var fill = deep(look('st', buy ? 'up' : 'down').color);
+      ctx.fillStyle = fill;
       ctx.beginPath(); ctx.moveTo(x, tip); ctx.lineTo(x - 5, tip + dir * 6); ctx.lineTo(x + 5, tip + dir * 6); ctx.fill();
       ctx.beginPath(); ctx.roundRect(x - 15, mid - 8, 30, 16, 3); ctx.fill();
-      text(ctx, buy ? 'Buy' : 'Sell', x, mid + 0.5, '#ffffff', 'center', '600 11px Outfit, sans-serif');
+      text(ctx, buy ? 'Buy' : 'Sell', x, mid + 0.5, inkOn(fill), 'center', '600 11px Outfit, sans-serif');
     });
     // The last price, across to its tag.
     var lastY = p.yOf(last.c), color = last.c >= last.o ? PAL.up : PAL.down;
@@ -381,14 +428,15 @@
     ctx.beginPath(); ctx.rect(right, 0, c.w - right, p.padT + p.plotH); ctx.clip();
     var width = c.w - right - 2, tags = [];
     function add(name, price, fill) { if (price != null && p.inPrice(price)) tags.push({ y: p.yOf(price), str: (name ? name + ' ' : '') + money(price), fill: fill }); }
-    if (newest) LEVELS.forEach(function (lv) { if (state.on[lv.group] && lv.group !== 'mids') add(levelName(lv.k), newest.levels[lv.k], lv.color === GREY ? '#4b5563' : lv.color); });
+    if (newest && state.piv.prices) LEVELS.forEach(function (lv) { var l = look(lv.group, lv.k); if (shown(lv.group) && l.show && lv.group !== 'mids') add(levelName(lv.k), newest.levels[lv.k], deep(l.color)); });
     ['ema', 'sma'].forEach(function (id) {
-      if (state.on[id]) state.list[id].forEach(function (n, i) { add(id.toUpperCase() + (state.list[id].length > 1 ? n : ''), latestOf(values(id.toUpperCase() + '_' + n, 'line')), MA[id][i % 4]); });
+      if (shown(id)) state.list[id].forEach(function (n, i) { if (look(id, String(i)).show) add(id.toUpperCase() + (state.list[id].length > 1 ? n : ''), latestOf(values(id.toUpperCase() + '_' + n, 'line')), look(id, String(i)).color); });
     });
-    if (state.on.vwap) add('VWAP', latestOf(values('VWAP', 'line')), '#ab47bc');
-    if (state.on.orb) { add('ORH', latestOf(values(studyId('orb'), 'high')), '#d97706'); add('ORL', latestOf(values(studyId('orb'), 'low')), '#d97706'); }
+    function own(id, k, name, price) { var l = look(id, k); if (shown(id) && l.show) add(name, price, deep(l.color)); }
+    own('vwap', 'line', 'VWAP', latestOf(values('VWAP', 'line')));
+    own('orb', 'high', 'ORH', latestOf(values(studyId('orb'), 'high'))); own('orb', 'low', 'ORL', latestOf(values(studyId('orb'), 'low')));
     (data.drawings || []).forEach(function (dr) { if (dr.kind === 'hline') add('', dr.a.price, dr.color || BLUE); });
-    if (state.on.st && data.supertrend.length) { var st = data.supertrend[data.supertrend.length - 1]; add('ST', st.v, st.d > 0 ? '#2e8b3d' : '#e0313f'); }
+    if (data.supertrend.length) { var st = data.supertrend[data.supertrend.length - 1]; own('st', st.d > 0 ? 'up' : 'down', 'ST', st.v); }
     // The price tag holds its place; the rest make room above and below it, and
     // the furthest go without one when the column is full.
     var left = '', win = data.market_open && !byDay(data.timeframe) && pfChartBarWindow(Date.now() / 1000, TF_SEC[data.timeframe], data.session);
@@ -410,7 +458,7 @@
     var spec = PANES[pane.id], lo = Infinity, hi = -Infinity;
     if (spec.scale) return { lo: spec.scale[0], hi: spec.scale[1] };
     var from = Math.max(0, Math.floor(c.viewport.tMin)), to = Math.ceil(c.viewport.tMax);
-    (spec.lines || []).map(function (l) { return l[0]; }).concat(spec.bars || []).forEach(function (key) {
+    (spec.lines || []).filter(function (k) { return look(pane.id, k).show; }).concat(spec.bars || []).forEach(function (key) {
       (pane.values[key] || []).slice(from, to + 1).forEach(function (v) { if (v != null) { lo = Math.min(lo, v); hi = Math.max(hi, v); } });
     });
     if (spec.bars === 'histogram') { lo = Math.min(lo, 0); hi = Math.max(hi, 0); }
@@ -440,20 +488,24 @@
       ctx.setLineDash([]);
       if (spec.bars) {
         var list = pane.values[spec.bars] || [], wide = Math.max(1, p.plotW / Math.max(c.viewport.tMax - c.viewport.tMin, 1) * 0.7);
+        var inks = [barInk(pane.id, true), barInk(pane.id, false)];
         ctx.globalAlpha = 0.6;
         list.forEach(function (v, k) {
           if (v == null || !bars[k]) return;
           var x = p.xOf(bars[k].t); if (x < p.padL - wide || x > right + wide) return;
-          ctx.fillStyle = (pane.id === 'vol' ? bars[k].c >= bars[k].o : v >= 0) ? PAL.up : PAL.down;
+          var fill = inks[(pane.id === 'vol' ? bars[k].c >= bars[k].o : v >= 0) ? 0 : 1]; if (!fill) return;
+          ctx.fillStyle = fill;
           var top = y(Math.max(v, 0)), foot = y(Math.max(Math.min(v, 0), s.lo));
           ctx.fillRect(x - wide / 2, top, wide, Math.max(1, foot - top)); drawn++;
         });
         ctx.globalAlpha = 1;
       }
       (spec.lines || []).forEach(function (line) {
-        ctx.strokeStyle = line[1]; ctx.lineWidth = 1.5; ctx.lineJoin = 'round'; ctx.beginPath();
+        var l = look(pane.id, line);
+        if (!l.show) return;
+        ctx.strokeStyle = l.color; ctx.lineWidth = l.width; ctx.setLineDash(l.dash); ctx.lineJoin = 'round'; ctx.beginPath();
         var on = false;
-        (pane.values[line[0]] || []).forEach(function (v, k) {
+        (pane.values[line] || []).forEach(function (v, k) {
           if (v == null || !bars[k]) { on = false; return; }
           var x = p.xOf(bars[k].t);
           if (on) ctx.lineTo(x, y(v)); else ctx.moveTo(x, y(v));
@@ -463,7 +515,7 @@
       });
       ctx.restore();
       // Its scale, then the newest value over it.
-      var key = spec.lines ? spec.lines[0][0] : spec.bars, last = latestOf(pane.values[key] || []), ink = spec.lines ? spec.lines[0][1] : '#26a69a', at = last == null ? null : Math.max(b.top + 8, Math.min(b.top + b.h - 8, y(last)));
+      var key = spec.lines ? spec.lines[0] : spec.bars, last = latestOf(pane.values[key] || []), ink = spec.lines ? look(pane.id, key).color : '#26a69a', at = last == null ? null : Math.max(b.top + 8, Math.min(b.top + b.h - 8, y(last)));
       (spec.guides || [s.lo + (s.hi - s.lo) * 0.85, s.lo + (s.hi - s.lo) * 0.15]).forEach(function (g) {
         if (g > s.hi || g < s.lo || (at != null && Math.abs(y(g) - at) < 14)) return;
         text(ctx, spec.guides ? String(g) : short(g, pane.id), right + 8, y(g), PAL.axis, 'left', '10px "JetBrains Mono", monospace');
@@ -488,7 +540,7 @@
       var line = el('div', 'mc-pane-name'), off = el('button', '', '×');
       line.style.top = paneBox(p, i).top + 3 + 'px'; line.dataset.pane = pane.id;
       off.type = 'button'; off.dataset.off = pane.id; off.title = 'Remove'; off.setAttribute('aria-label', 'Remove ' + pane.name);
-      line.append(el('b'), el('span'), off); box.append(line);
+      line.append(el('b'), el('span'), gear(pane.id), off); box.append(line);
     });
     paintPaneNames();
   }
@@ -498,12 +550,12 @@
     $('mc-panes').querySelectorAll('.mc-pane-name').forEach(function (line) {
       var pane = data.panes.find(function (x) { return x.id === line.dataset.pane; });
       if (!pane) return;
-      var spec = PANES[pane.id], keys = (spec.lines || []).concat(spec.bars ? [[spec.bars, '']] : []), any = false;
+      var spec = PANES[pane.id], keys = (spec.lines || []).concat(spec.bars || []), any = false;
       line.children[0].textContent = pane.name;
       line.children[1].replaceChildren.apply(line.children[1], keys.map(function (k) {
-        var list = pane.values[k[0]] || [], v = i == null ? latestOf(list) : list[i], bit = el('span', '', v == null ? '' : short(v, pane.id) + ' ');
+        var list = pane.values[k] || [], v = i == null ? latestOf(list) : list[i], bit = el('span', '', v == null ? '' : short(v, pane.id) + ' ');
         if (list.some(function (x) { return x; })) any = true;
-        bit.style.color = k[1]; return bit;
+        bit.style.color = k === spec.bars ? '' : look(pane.id, k).color; return bit;
       }));
       if (!any) line.children[1].textContent = 'not enough candles yet';
     });
@@ -620,21 +672,27 @@
     var i = hover != null && data.candles[hover] ? hover : data.candles.length - 1, bar = data.candles[i], prev = data.candles[i - 1];
     [['O', bar.o], ['H', bar.h], ['L', bar.l], ['C', bar.c]].forEach(function (x) { line.append(el('i', '', x[0]), el('span', side(bar.c - bar.o), money(x[1]))); });
     if (prev) { var ch = bar.c - prev.c; line.append(el('span', side(ch), '  ' + signed(ch) + ' (' + signed(ch / prev.c * 100) + '%)')); }
-    function study(name) {
-      var nums = [].slice.call(arguments, 1).filter(function (v) { return v != null; }), bit = el('span');
-      if (nums.length) { bit.append(el('i', '', name), ' ' + nums.map(money).join(' ')); studies.append(bit, ' '); }
+    // Each name opens its own settings.
+    function word(id, name, words) {
+      var bit = el('button'); bit.type = 'button'; bit.dataset.gear = id; bit.title = 'Settings';
+      bit.append(el('i', '', name), words); studies.append(bit, ' ');
     }
-    function note(words) { studies.append(el('span', '', words), ' '); }
+    function study(id, name) {
+      var nums = [].slice.call(arguments, 2).filter(function (v) { return v != null; });
+      if (nums.length) word(id, name, ' ' + nums.map(money).join(' '));
+    }
+    function note(id, words) { word(id, words, ''); }
     var at = function (list) { return (list || []).find(function (pt) { return pt.t === bar.t; }) || {}; };
     // A bar the server has not numbered yet (the one just opened) reads the last it has.
     function seen(id, line) { var list = values(id, line); return i < list.length ? list[i] : latestOf(list); }
-    if (SPAN[data.pivot_span] && (state.on.cpr || state.on.pivots || state.on.mids || state.on.pd)) note(SPAN[data.pivot_span].note);
-    ['ema', 'sma'].forEach(function (id) { if (state.on[id]) state.list[id].forEach(function (n) { study(id.toUpperCase() + ' ' + n, seen(id.toUpperCase() + '_' + n, 'line')); }); });
-    if (state.on.st) study('ST ' + state.stPeriod + ',' + state.stMult, at(data.supertrend).v);
-    if (state.on.bb) { study('BB ' + state.set.bb.join(','), seen(studyId('bb'), 'upper'), seen(studyId('bb'), 'middle'), seen(studyId('bb'), 'lower')); }
-    if (state.on.vwap) { if (latestOf(values('VWAP', 'line')) != null) study('VWAP', seen('VWAP', 'line')); else note(byDay(data.timeframe) ? 'VWAP: not on this timeframe' : 'VWAP: no volume'); }
-    if (state.on.orb) { if (latestOf(values(studyId('orb'), 'high')) != null) { study('ORB ' + state.set.orb[0] + 'm', seen(studyId('orb'), 'high'), seen(studyId('orb'), 'low')); } else note('ORB ' + state.set.orb[0] + 'm: not on this timeframe'); }
-    if (state.on.vol && !data.candles.some(function (b) { return b.v; })) note('Volume: none here');
+    var levels = LEVEL_SETS.filter(shown)[0], want = state.piv.span;
+    if (SPAN[data.pivot_span] && levels) note(levels, SPAN[data.pivot_span].note + (want !== 'auto' && want !== data.pivot_span ? ' (' + SPAN[want].note.split(' ')[0].toLowerCase() + ' not on this chart)' : ''));
+    ['ema', 'sma'].forEach(function (id) { if (shown(id)) state.list[id].forEach(function (n) { study(id, id.toUpperCase() + ' ' + n, seen(id.toUpperCase() + '_' + n, 'line')); }); });
+    if (shown('st')) study('st', 'ST ' + state.stPeriod + ',' + state.stMult, at(data.supertrend).v);
+    if (shown('bb')) { study('bb', 'BB ' + state.set.bb.join(','), seen(studyId('bb'), 'upper'), seen(studyId('bb'), 'middle'), seen(studyId('bb'), 'lower')); }
+    if (shown('vwap')) { if (latestOf(values('VWAP', 'line')) != null) study('vwap', 'VWAP', seen('VWAP', 'line')); else note('vwap', byDay(data.timeframe) ? 'VWAP: not on this timeframe' : 'VWAP: no volume'); }
+    if (shown('orb')) { if (latestOf(values(studyId('orb'), 'high')) != null) { study('orb', 'ORB ' + state.set.orb[0] + 'm', seen(studyId('orb'), 'high'), seen(studyId('orb'), 'low')); } else note('orb', 'ORB ' + state.set.orb[0] + 'm: not on this timeframe'); }
+    if (shown('vol') && !data.candles.some(function (b) { return b.v; })) note('vol', 'Volume: none here');
     paintPaneNames();
     document.title = state.symbol + ' ' + money(data.candles[data.candles.length - 1].c) + ' — Charts';
   }
@@ -674,7 +732,7 @@
     if (tf) state.tf = tf;
     if (symbol) state.symbol = symbol;
     keepDrawings.before = JSON.stringify(drawingsOf(state.symbol));
-    keep(); paintTfs(); paintWatch(); fetchChart(true);
+    keep(); paintTfs(); paintIndicators(); paintWatch(); fetchChart(true);
     if (symbol && window.innerWidth <= 860) setWatch(false);
   }
   function setWatch(open) {
@@ -779,57 +837,175 @@
     var s = STUDIES.find(function (x) { return x.id === id; });
     if (on && (s.key || s.list || s.cpr)) fetchChart(false);
   }
+  function gear(id) {
+    var b = el('button', 'mc-gear'), name = STUDIES.find(function (s) { return s.id === id; }).name;
+    b.type = 'button'; b.dataset.gear = id; b.title = 'Settings'; b.setAttribute('aria-label', name + ' settings');
+    b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.6"/><circle cx="8" cy="17" r="2.6"/></svg>';
+    return b;
+  }
   function buildIndicators() {
     var box = $('mc-ind');
-    // A number that answers for itself: out of range, it goes back.
-    function number(name, min, max, stepBy, get, set) {
-      var i = el('input'); i.type = 'number'; i.min = min; i.max = max; i.step = stepBy; i.value = get(); i.setAttribute('aria-label', name);
-      i.onchange = function () {
-        var v = Number(i.value);
-        if (stepBy === 1) v = Math.round(v);
-        if (!(i.value && v >= min && v <= max) || set(v) === false) { i.value = get(); return; }
-        i.value = get(); keep(); fetchChart(false);
-      };
-      return i;
-    }
     function heading(words) { box.append(el('div', 'mc-pop-head', words)); }
     heading('On the chart');
     STUDIES.forEach(function (s) {
       if (s.id === 'vol') heading('Under the chart');
-      var label = el('label'), tick = el('input'), sw = el('span', 'mc-swatch'), set = el('div', 'mc-set');
-      tick.type = 'checkbox'; tick.dataset.study = s.id; sw.style.background = s.color;
+      var row = el('div', 'mc-pop-row'), label = el('label'), tick = el('input'), sw = el('span', 'mc-swatch'), hint = el('small');
+      tick.type = 'checkbox'; tick.dataset.study = s.id;
       tick.onchange = function () { turn(s.id, tick.checked); };
-      label.append(tick, sw, document.createTextNode(s.name)); if (s.hint) label.append(el('small', '', s.hint)); box.append(label);
-      set.dataset.set = s.id;
-      if (s.list) {
-        var many = el('input', 'mc-many'); many.type = 'text'; many.inputMode = 'numeric'; many.value = state.list[s.id].join(', '); many.setAttribute('aria-label', s.name + ' lengths');
-        many.onchange = function () {
-          var got = many.value.split(/[\s,]+/).filter(Boolean).map(Number);
-          got = got.filter(function (n, i) { return got.indexOf(n) === i; });
-          if (got.length && got.length <= 4 && got.every(function (n) { return n % 1 === 0 && n >= 2 && n <= 200; })) { state.list[s.id] = got; keep(); fetchChart(false); }
-          many.value = state.list[s.id].join(', ');
-        };
-        set.append('Lengths', many, 'up to 4');
-      }
-      if (s.id === 'st') set.append('ATR', number('Supertrend ATR period', 2, 100, 1, function () { return state.stPeriod; }, function (v) { state.stPeriod = v; }), '×', number('Supertrend multiplier', 0.5, 10, 0.1, function () { return state.stMult; }, function (v) { state.stMult = v; }));
-      (s.set || []).forEach(function (part, i) {
-        set.append(part[0], number(s.name + ' ' + part[0].toLowerCase(), part[1], part[2], part[3], function () { return state.set[s.id][i]; }, function (v) {
-          var next = state.set[s.id].slice(); next[i] = v;
-          if (s.id === 'macd' && next[0] >= next[1]) return false;
-          state.set[s.id] = next;
-        }));
-      });
-      if (set.childNodes.length) box.append(set);
+      label.append(tick, sw, document.createTextNode(s.name), hint); row.append(label, gear(s.id)); box.append(row);
     });
     paintIndicators();
   }
   function paintIndicators() {
     STUDIES.forEach(function (s) {
-      document.querySelector('[data-study="' + s.id + '"]').checked = !!state.on[s.id];
-      var set = document.querySelector('[data-set="' + s.id + '"]');
-      if (set) set.hidden = !state.on[s.id];
+      var tick = document.querySelector('[data-study="' + s.id + '"]'), label = tick.parentNode;
+      tick.checked = !!state.on[s.id];
+      label.children[1].style.background = look(s.id, LOOKS[s.id][0][0]).color || s.color;
+      label.children[2].textContent = state.on[s.id] && !shown(s.id) ? 'hidden on ' + tfName(state.tf) : s.hint || '';
     });
   }
+
+  // ── One indicator's settings: Inputs, Style, Visibility ─────
+  // As TradingView has them. A change shows on the chart at once; Cancel, Esc
+  // and × put back what was there, OK and a click outside keep it.
+  var SET_KEYS = ['on', 'list', 'set', 'style', 'hide', 'piv', 'stPeriod', 'stMult', 'stTags'];
+  var editing = null; // { id, tab, before }
+  function tfName(tf) { return tf === '1d' ? 'D' : tf === '1w' ? 'W' : tf; }
+  function settingsNow() { var out = {}; SET_KEYS.forEach(function (k) { out[k] = state[k]; }); return JSON.stringify(out); }
+  function restyled() { keep(); paintIndicators(); redress(); }
+  function renumbered() { keep(); paintIndicators(); redress(); fetchChart(false); }
+  function hasInputs(s) { return !!(s.list || s.id === 'st' || (s.set && s.set.length) || LEVEL_SETS.indexOf(s.id) >= 0); }
+  function openSettings(id) {
+    var s = STUDIES.find(function (x) { return x.id === id; });
+    openPop(false);
+    editing = { id: id, tab: hasInputs(s) ? 'Inputs' : 'Style', before: settingsNow() };
+    if (!state.on[id]) turn(id, true); // settings for something on the chart
+    paintSettings();
+    if (!$('mc-settings').open) $('mc-settings').showModal();
+  }
+  function closeSettings(keepThem) {
+    var was = editing;
+    editing = null;
+    if ($('mc-settings').open) $('mc-settings').close();
+    if (!was || keepThem || was.before === settingsNow()) return;
+    Object.assign(state, JSON.parse(was.before));
+    if (_pfChartCanvas) _pfChartCanvas.rsiPaneH = 0;
+    renumbered();
+  }
+  function resetSettings() {
+    var id = editing.id;
+    delete state.style[id]; delete state.hide[id];
+    if (DEFAULTS.list[id]) state.list[id] = copy(DEFAULTS.list[id]);
+    if (DEFAULTS.set[id]) state.set[id] = copy(DEFAULTS.set[id]);
+    if (LEVEL_SETS.indexOf(id) >= 0) state.piv = copy(DEFAULTS.piv);
+    if (id === 'st') ['stPeriod', 'stMult', 'stTags'].forEach(function (k) { state[k] = DEFAULTS[k]; });
+    paintSettings(); renumbered();
+  }
+  function paintSettings() {
+    var s = STUDIES.find(function (x) { return x.id === editing.id; }), body = $('mc-settings-body');
+    $('mc-settings-name').textContent = s.name;
+    $('mc-settings-tabs').replaceChildren.apply($('mc-settings-tabs'), (hasInputs(s) ? ['Inputs'] : []).concat('Style', 'Visibility').map(function (name) {
+      var b = el('button', '', name); b.type = 'button'; b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', String(name === editing.tab));
+      b.onclick = function () { editing.tab = name; paintSettings(); };
+      return b;
+    }));
+    body.replaceChildren(); body.setAttribute('aria-label', editing.tab); body.scrollTop = 0;
+    function field(name, control) { var line = el('label', 'mc-field'); line.append(el('span', '', name), control); control.setAttribute('aria-label', name); body.append(line); }
+    // A number that answers for itself: out of range, it goes back.
+    function number(name, min, max, stepBy, get, set, mayBeEmpty) {
+      var i = el('input'); i.type = 'number'; i.min = min; i.max = max; i.step = stepBy; i.value = get();
+      i.onchange = function () {
+        var v = Number(i.value), empty = !i.value && !i.validity.badInput;
+        if (stepBy === 1) v = Math.round(v);
+        if (!(empty ? mayBeEmpty : v >= min && v <= max) || set(empty ? null : v) === false) { i.value = get(); return; }
+        i.value = get(); renumbered();
+      };
+      field(name, i);
+    }
+    function pick(name, options, value, set) {
+      var list = el('select');
+      options.forEach(function (o) { var one = el('option', '', o[1]); one.value = o[0]; one.selected = String(o[0]) === String(value); list.append(one); });
+      list.onchange = function () { set(list.value); };
+      list.setAttribute('aria-label', name);
+      return list;
+    }
+    function tick(name, on, set) {
+      var line = el('label', 'mc-tick'), i = el('input'); i.type = 'checkbox'; i.checked = on; i.onchange = function () { set(i.checked); };
+      line.append(i, el('span', '', name)); return line;
+    }
+    if (editing.tab === 'Inputs') inputs(); else if (editing.tab === 'Style') styles(); else times();
+
+    function inputs() {
+      if (s.list) for (var n = 0; n < 4; n++) (function (at) {
+        number(s.name + ' ' + (at + 1) + ' length', 2, 200, 1, function () { return state.list[s.id][at] || ''; }, function (v) {
+          var next = state.list[s.id].slice();
+          if (v == null) next.splice(at, 1); else next[Math.min(at, next.length)] = v;
+          next = next.filter(function (x, i) { return next.indexOf(x) === i; });
+          if (!next.length) return false;
+          state.list[s.id] = next;
+          body.querySelectorAll('input[type="number"]').forEach(function (x, i) { x.value = next[i] || ''; }); // no gaps
+        }, true);
+      })(n);
+      if (s.list) body.append(el('p', 'mc-help', 'Leave a box empty for no line.'));
+      (s.set || []).forEach(function (part, i) {
+        number(part[0], part[1], part[2], part[3], function () { return state.set[s.id][i]; }, function (v) {
+          var next = state.set[s.id].slice(); next[i] = v;
+          if (s.id === 'macd' && next[0] >= next[1]) return false;
+          state.set[s.id] = next;
+        });
+      });
+      if (s.id === 'st') {
+        number('ATR period', 2, 100, 1, function () { return state.stPeriod; }, function (v) { state.stPeriod = v; });
+        number('Multiplier', 0.5, 10, 0.1, function () { return state.stMult; }, function (v) { state.stMult = v; });
+        body.append(tick('Buy and Sell tags', state.stTags, function (on) { state.stTags = on; restyled(); }));
+      }
+      if (LEVEL_SETS.indexOf(s.id) < 0) return;
+      field('Pivots timeframe', pick('Pivots timeframe', [['auto', 'Auto'], ['day', 'Daily'], ['week', 'Weekly'], ['month', 'Monthly'], ['quarter', 'Quarterly'], ['year', 'Yearly']], state.piv.span, function (v) { state.piv.span = v; renumbered(); }));
+      body.append(el('p', 'mc-help', 'Auto changes with the chart: daily up to 15m, weekly on 30m and 1h, monthly on D, yearly on W.'));
+      number('Number of pivots back', 1, 60, 1, function () { return state.piv.back; }, function (v) { state.piv.back = v; });
+      [['next', 'Next session\'s levels, after the close'], ['names', 'Names on the lines'], ['prices', 'Prices on the scale']].forEach(function (x) {
+        body.append(tick(x[1], state.piv[x[0]], function (on) { state.piv[x[0]] = on; restyled(); }));
+      });
+      body.append(el('p', 'mc-help', 'CPR, pivots, half levels and previous high and low share these inputs.'));
+    }
+
+    function styles() {
+      LOOKS[s.id].forEach(function (row) {
+        var k = row[0], line = el('div', 'mc-look'), l = look(s.id, k), ink = el('input'), name = row[1];
+        if (s.list) { if (state.list[s.id][k] == null) return; name = s.name + ' ' + state.list[s.id][k]; }
+        function change(what, value) {
+          var mine = state.style[s.id] = state.style[s.id] || {};
+          (mine[k] = mine[k] || {})[what] = value; restyled();
+        }
+        ink.type = 'color'; ink.value = l.color || _pfChartPalette()[k]; ink.setAttribute('aria-label', name + ' colour');
+        ink.oninput = function () { change('color', ink.value); };
+        var on = tick(name, l.show, function (v) { change('show', v); });
+        on.className = ''; line.append(on, ink);
+        if (row[3]) {
+          var near = WIDTHS.reduce(function (a, b) { return Math.abs(b[0] - l.width) < Math.abs(a[0] - l.width) ? b : a; })[0];
+          line.append(pick(name + ' width', WIDTHS, near, function (v) { change('width', Number(v)); }),
+            pick(name + ' line', DASH_NAMES.map(function (d, i) { return [i, d]; }), DASHES.indexOf(l.dash), function (v) { change('dash', Number(v)); }));
+        }
+        body.append(line);
+      });
+    }
+
+    function times() {
+      body.append(el('p', 'mc-help', 'Show it on these timeframes.'));
+      TFS.forEach(function (tf) {
+        body.append(tick(tfName(tf), (state.hide[s.id] || []).indexOf(tf) < 0, function (on) {
+          state.hide[s.id] = (state.hide[s.id] || []).filter(function (x) { return x !== tf; }).concat(on ? [] : [tf]);
+          if (_pfChartCanvas) _pfChartCanvas.rsiPaneH = 0;
+          renumbered();
+        }));
+      });
+    }
+  }
+  $('mc-settings-ok').onclick = function () { closeSettings(true); };
+  $('mc-settings-x').onclick = $('mc-settings-cancel').onclick = function () { closeSettings(false); };
+  $('mc-settings-defaults').onclick = resetSettings;
+  $('mc-settings').addEventListener('cancel', function (e) { e.preventDefault(); closeSettings(false); });
+  $('mc-settings').addEventListener('pointerdown', function (e) { if (e.target === $('mc-settings')) closeSettings(true); });
   function openPop(open) { $('mc-ind').hidden = !open; $('mc-ind-btn').setAttribute('aria-expanded', String(open)); }
 
   document.addEventListener('click', function (e) {
@@ -844,6 +1020,7 @@
     else if (b.dataset.find) { $('mc-search').close(); show(b.dataset.find); }
     else if (b.dataset.mine) { toggleMine(b.dataset.mine); paintSearch(); }
     else if (b.dataset.off) turn(b.dataset.off, false);
+    else if (b.dataset.gear) openSettings(b.dataset.gear);
     else if (b.dataset.fib) { state.fib = b.dataset.fib; keep(); openFibs(false); arm('fib'); }
     else if (b.dataset.tool === 'fib') openFibs($('mc-fibs').hidden);
     else if (b.dataset.tool != null) arm(b.dataset.tool === tool ? '' : b.dataset.tool);
@@ -866,7 +1043,7 @@
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape') { openPop(false); openFibs(false); }
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'z' && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) { e.preventDefault(); if (e.shiftKey) step(redo, undo); else step(undo, redo); return; }
-    if (e.ctrlKey || e.metaKey || e.altKey || $('mc-search').open || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || $('mc-search').open || $('mc-settings').open || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
     if (/^[a-z]$/i.test(e.key)) { e.preventDefault(); openSearch(e.key.toUpperCase()); }
   });
 

@@ -1066,7 +1066,7 @@ function _pfChartBodyMids(d) {
   return mids;
 }
 
-function _pfChartShadeToBody(ctx, p, pts, color, mids) {
+function _pfChartShadeToBody(ctx, p, pts, color, mids, width, dash) {
   var shaded = pts.filter(function (pt) { return mids[pt.t] != null && isFinite(mids[pt.t]); });
   if (shaded.length >= 2) {
     ctx.save();
@@ -1084,8 +1084,8 @@ function _pfChartShadeToBody(ctx, p, pts, color, mids) {
   }
   ctx.save();
   ctx.strokeStyle = color;
-  ctx.lineWidth = 1.6;
-  ctx.setLineDash([]);
+  ctx.lineWidth = width || 1.6;
+  ctx.setLineDash(dash || []);
   ctx.lineJoin = 'round';
   ctx.beginPath();
   pts.forEach(function (pt, i) {
@@ -1317,6 +1317,7 @@ function _pfChartCanvasLabels(c, p, labels) {
 // The Supertrend strategy's own line. Each point says its direction (`d`: 1
 // up, -1 down); a payload from before that was added is read off the candle,
 // since an up-trend line sits under the close and a down-trend line over it.
+// A page with its own settings may send `up` and `down`: {color, width, dash, show}.
 function _pfChartCanvasSupertrend(c, p, labels, ind) {
   var d = c.data || {}, ctx = c.ctx, mids = _pfChartBodyMids(d), closes = {};
   (d.candles || []).forEach(function (bar) { closes[bar.t] = Number(bar.c); });
@@ -1331,14 +1332,16 @@ function _pfChartCanvasSupertrend(c, p, labels, ind) {
   });
   _pfChartCanvasClip(ctx, p, function () {
     runs.forEach(function (r) {
-      if (r.pts.length >= 2) _pfChartShadeToBody(ctx, p, r.pts, r.dir > 0 ? PF_ST_UP : PF_ST_DOWN, mids);
+      var look = (r.dir > 0 ? ind.up : ind.down) || {};
+      if (r.pts.length >= 2 && look.show !== false) _pfChartShadeToBody(ctx, p, r.pts, look.color || (r.dir > 0 ? PF_ST_UP : PF_ST_DOWN), mids, look.width, look.dash);
     });
   });
   var lastRun = runs[runs.length - 1];
-  if (lastRun && lastRun.pts.length) {
+  var lastLook = (lastRun && (lastRun.dir > 0 ? ind.up : ind.down)) || {};
+  if (lastRun && lastRun.pts.length && lastLook.show !== false) {
     var tip = lastRun.pts[lastRun.pts.length - 1];
     labels.push({
-      y: p.yOf(tip.price), color: lastRun.dir > 0 ? PF_ST_UP : PF_ST_DOWN, align: 'right',
+      y: p.yOf(tip.price), color: lastLook.color || (lastRun.dir > 0 ? PF_ST_UP : PF_ST_DOWN), align: 'right',
       text: 'ST ' + (ind.atr_period || 10) + ',' + (ind.multiplier != null ? ind.multiplier : '') + ' ' + Math.round(tip.price)
     });
   }

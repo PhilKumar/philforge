@@ -27,7 +27,7 @@ function studies(ids: string, candles: { c: number }[]) {
   }));
 }
 
-function payload(symbol: string, tf: string, ids = '', cpr = '') {
+function payload(symbol: string, tf: string, ids = '', cpr = '', pivots = 'auto') {
   const candles = [];
   for (const [day, bars] of [['2026-12-29', 75], ['2026-12-30', 21]] as const) {
     for (let i = 0; i < bars; i++) {
@@ -43,7 +43,7 @@ function payload(symbol: string, tf: string, ids = '', cpr = '') {
     supertrend: candles.slice(10).map((b, i) => ({ t: b.t, v: i < 70 ? b.l - 20 : b.h + 20, d: i < 70 ? 1 : -1 })),
     flips: [{ t: candles[80].t, side: 'sell', price: candles[80].h + 20 }],
     sessions: [{ start: at('2026-12-30T09:15:00'), end: at('2026-12-30T15:29:00'), levels }],
-    pivot_span: tf === '1h' ? 'week' : 'day',
+    pivot_span: pivots !== 'auto' ? pivots : tf === '1h' ? 'week' : 'day',
     openings: [{ id: 'ib1', start: at('2026-12-29T09:15:00'), end: at('2026-12-29T15:29:00'), high: 25170, low: 25095 },
       { id: 'ib4', start: at('2026-12-29T09:15:00'), end: at('2026-12-29T15:29:00'), high: 25165, low: 25098 }],
     extra_cpr: Object.fromEntries(cpr.split(',').filter(Boolean).map((m) => [m, [{ start: at('2026-12-29T10:15:00'), end: at('2026-12-29T11:14:00'), levels: { P: 25120, TC: 25122, BC: 25118, R1: 25140, S1: 25100 } }]])),
@@ -56,7 +56,7 @@ async function open(page: Page, live: Record<string, number> = {}) {
   await page.route('**/api/market-charts/candles**', (route) => {
     const q = new URL(route.request().url()).searchParams;
     asked.push(q.toString());
-    return route.fulfill({ json: payload(q.get('symbol')!, q.get('timeframe')!, q.get('studies')!, q.get('cpr')!) });
+    return route.fulfill({ json: payload(q.get('symbol')!, q.get('timeframe')!, q.get('studies')!, q.get('cpr')!, q.get('pivots')!) });
   });
   await page.route('**/api/market-charts/prices', (route) => route.fulfill({ json: { status: 'ok', prices: live, ticker: { at: 1, rows: { nifty: { price: 25105, change: 5, pct: 0.02 } } } } }));
   await page.route('**/api/scalp/underlyings', (route) => route.fulfill({ json: { status: 'ok', stocks: [{ symbol: 'RELIANCE', lot: 500 }, { symbol: 'M&M', lot: 200 }] } }));
@@ -162,24 +162,26 @@ test('the other charts\' indicators, on the price and in panes of their own', as
   const asked = await open(page);
   const before = (await chart(page)).paint.overlays;
   await page.click('#mc-ind-btn');
-  await expect(page.locator('[data-set="rsi"]')).toBeHidden();
   for (const id of ['sma', 'bb', 'vol', 'rsi', 'macd']) await page.check(`[data-study="${id}"]`);
   await expect.poll(() => asked[asked.length - 1]).toContain('studies=EMA_20%2CSMA_50%2CBB_20_2%2CRSI_14%2CMACD_12_26_9');
   await expect.poll(async () => (await chart(page)).paint.overlays).toBe(before + 4);
+  await expect.poll(async () => (await chart(page)).paint.rsi).toBeGreaterThan(100); // MACD's numbers come last
   let got = await chart(page);
   expect(got.panes).toEqual(['rsi', 'macd']); // NIFTY has no volume to draw
-  expect(got.paint.rsi).toBeGreaterThan(100);
   await expect(page.locator('#mc-studies')).toContainText('Volume: none here');
   await expect(page.locator('[data-pane="macd"]')).toContainText('MACD 12, 26, 9');
 
   // Its own settings, and only sane ones.
-  await page.fill('[aria-label="EMA lengths"]', '20, 50');
-  await page.press('[aria-label="EMA lengths"]', 'Enter');
+  await page.click('#mc-ind [data-gear="ema"]');
+  await page.getByLabel('EMA 2 length').fill('50');
+  await page.getByLabel('EMA 2 length').press('Tab');
   await expect.poll(() => asked[asked.length - 1]).toContain('EMA_20%2CEMA_50');
-  await page.fill('[aria-label="RSI length"]', '0');
-  await page.press('[aria-label="RSI length"]', 'Enter');
-  await expect(page.locator('[aria-label="RSI length"]')).toHaveValue('14');
-  await page.keyboard.press('Escape');
+  await page.click('#mc-settings-ok');
+  await page.click('[data-pane="rsi"] [data-gear]');
+  await page.getByLabel('Length').fill('0');
+  await page.getByLabel('Length').press('Tab');
+  await expect(page.getByLabel('Length')).toHaveValue('14');
+  await page.click('#mc-settings-ok');
 
   await page.click('[data-off="macd"]');
   expect((await chart(page)).panes).toEqual(['rsi']);
@@ -209,6 +211,60 @@ test('the rest of the TradingView script: opening lines, hourly CPR and the week
   await expect(page.locator('#mc-studies')).not.toContainText('Weekly pivots');
   await page.click('[data-tf="1h"]');
   await expect(page.locator('#mc-studies')).toContainText('Weekly pivots');
+});
+
+// Phil, 2026-12-31: "I need settings for each indicator like TV and also when I
+// change the chart it has to change the CPR settings as well like I had it on TV".
+test('each indicator has its settings, and the CPR changes with the timeframe', async ({ page }) => {
+  const asked = await open(page);
+  const overlays = () => page.evaluate(() => (window as unknown as { _pfChartCanvas: { data: { overlays: { color: string; width: number; dash: number[] }[] } } })._pfChartCanvas.data.overlays);
+  const before = (await overlays()).length;
+  await expect(page.locator('#mc-studies')).toContainText('Daily pivots');
+  await page.click('[data-tf="1h"]');
+  await expect(page.locator('#mc-studies')).toContainText('Weekly pivots');
+  expect(asked[asked.length - 1]).toContain('pivots=auto');
+  await page.click('[data-tf="5m"]');
+  await expect(page.locator('#mc-studies')).toContainText('Daily pivots');
+
+  // From the words over the chart: a period of your own, a colour, a line less.
+  await page.click('#mc-studies [data-gear="cpr"]');
+  await page.getByLabel('Pivots timeframe').selectOption('month');
+  await expect(page.locator('#mc-studies')).toContainText('Monthly pivots');
+  expect(asked[asked.length - 1]).toContain('pivots=month');
+  await page.getByRole('tab', { name: 'Style' }).click();
+  await page.getByLabel('TC colour').fill('#112233');
+  await page.getByLabel('TC width').selectOption({ label: 'Extra thick' });
+  await page.getByLabel('TC line').selectOption({ label: 'Dashed' });
+  await page.getByLabel('BC', { exact: true }).uncheck();
+  expect((await overlays()).find((o) => o.color === '#112233')).toMatchObject({ width: 3.6, dash: [6, 4] });
+  expect((await overlays()).length).toBe(before - 1);
+
+  // Cancel puts all of it back; OK keeps it, also for next time.
+  await page.click('#mc-settings-cancel');
+  await expect(page.locator('#mc-studies')).toContainText('Daily pivots');
+  expect((await overlays()).length).toBe(before);
+  await page.click('#mc-ind-btn');
+  await page.click('#mc-ind [data-gear="st"]');
+  await page.getByLabel('Buy and Sell tags').uncheck();
+  await page.getByLabel('Multiplier').fill('2.5');
+  await page.click('#mc-settings-ok');
+  await expect.poll(() => asked[asked.length - 1]).toContain('st_multiplier=2.5');
+
+  // Off on one timeframe only.
+  await page.click('#mc-studies [data-gear="ema"]');
+  await page.getByRole('tab', { name: 'Visibility' }).click();
+  await page.getByLabel('1h', { exact: true }).uncheck();
+  await page.click('#mc-settings-ok');
+  await expect(page.locator('#mc-studies')).toContainText('EMA 20');
+  await page.click('[data-tf="1h"]');
+  await expect(page.locator('#mc-studies')).toContainText('Weekly pivots');
+  await expect(page.locator('#mc-studies')).not.toContainText('EMA 20');
+  await page.reload();
+  await expect(page.locator('#mc-studies')).toContainText('ST 10,2.5');
+  await expect(page.locator('#mc-studies')).not.toContainText('EMA 20');
+  await page.click('#mc-studies [data-gear="st"]');
+  await page.click('#mc-settings-defaults');
+  await expect(page.locator('#mc-studies')).toContainText('ST 10,3');
 });
 
 // Phil, 2026-12-31: "need weely chart to be added as well".
@@ -308,7 +364,13 @@ test('on a phone nothing runs off the side', async ({ page }) => {
   const menu = (await page.locator('#mc-ind').boundingBox())!;
   expect(menu.x).toBeGreaterThanOrEqual(0);
   expect(menu.x + menu.width).toBeLessThanOrEqual(390);
-  await page.click('#mc-ind-btn');
+  await page.click('#mc-ind [data-gear="pivots"]');
+  await page.getByRole('tab', { name: 'Style' }).click();
+  const sheet = (await page.locator('#mc-settings').boundingBox())!;
+  expect(sheet.x).toBeGreaterThanOrEqual(0);
+  expect(sheet.x + sheet.width).toBeLessThanOrEqual(390);
+  expect(await page.locator('#mc-settings-body').evaluate((n) => n.scrollWidth - n.clientWidth)).toBe(0);
+  await page.click('#mc-settings-ok');
   await page.click('[data-tool="text"]');
   const area = (await page.locator('#mc-chart').boundingBox())!;
   await page.mouse.click(area.x + 100, area.y + 300);

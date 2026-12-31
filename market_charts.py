@@ -92,9 +92,23 @@ def pivot_span(minutes: int) -> str:
     return "day" if minutes <= 15 else "week" if minutes < 1440 else "month" if minutes == 1440 else "year"
 
 
+# The periods the page's settings offer, and the least minutes each one lasts.
+SPANS = {"day": 1440, "week": 10080, "month": 40320, "quarter": 129600, "year": 525600}
+
+
+def chosen_span(minutes: int, wanted: str) -> str:
+    """The period picked in the settings; "auto", and one no longer than a bar
+    of this chart, is what the timeframe itself calls for."""
+    if wanted != "auto" and wanted not in SPANS:
+        raise ValueError("Pivots come from auto, day, week, month, quarter or year.")
+    return wanted if SPANS.get(wanted, 0) > minutes else pivot_span(minutes)
+
+
 def period_of(epoch: int, span: str) -> str:
-    """The day, week, month or year a bar belongs to; later periods sort after earlier ones."""
+    """The day, week, month, quarter or year a bar belongs to; later periods sort after earlier ones."""
     day = datetime.fromtimestamp(int(epoch), IST).date()
+    if span == "quarter":
+        return f"{day.year}-Q{(day.month + 2) // 3}"
     if span == "week":
         day -= timedelta(days=day.weekday())
     return day.isoformat()[: {"month": 7, "year": 4}.get(span, 10)]
@@ -113,21 +127,35 @@ def _by_period(candles: list[dict], span: str) -> list[list[dict]]:
     return [groups[name] for name in sorted(groups)]
 
 
-def sessions(candles: list[dict], close_hm: tuple[int, int], days: int = PIVOT_DAYS, span: str = "day") -> list[dict]:
+def sessions(
+    candles: list[dict],
+    close_hm: tuple[int, int],
+    days: int = PIVOT_DAYS,
+    span: str = "day",
+    daily: list[dict] | None = None,
+) -> list[dict]:
     """[{start, end, levels}], oldest first: each period's levels, from the period before it.
 
     The oldest day has no day before it, so it gets none. The newest day's run
     to its close from the first bar -- they are fixed at the open. The candles
     start in the middle of a week, a month or a year, whose high and low are then not
     the whole one's: nothing is worked out from that one either.
+
+    `daily` is where the levels come from when the chart's own candles do not
+    reach back far enough: last month's, on a 5-minute chart.
     """
-    groups = _by_period(candles, span)
+    groups, source = _by_period(candles, span), _by_period(daily or candles, span)
+    first = 1 if span == "day" else 2
+    before = {period_of(source[i][0]["t"], span): source[i - 1] for i in range(first, len(source))}
     out = []
-    for i in range(1 if span == "day" else 2, len(groups)):
-        end = int(groups[i][-1]["t"])
-        if i == len(groups) - 1 and span in ("day", "week"):
+    for i, bars in enumerate(groups):
+        finished = before.get(period_of(bars[0]["t"], span))
+        if not finished:
+            continue
+        end = int(bars[-1]["t"])
+        if i == len(groups) - 1 and (daily or span in ("day", "week")):
             end = max(end, _shut(end, close_hm))
-        out.append({"start": int(groups[i][0]["t"]), "end": end, "levels": day_levels(groups[i - 1])})
+        out.append({"start": int(bars[0]["t"]), "end": end, "levels": day_levels(finished)})
     return out[-days:]
 
 

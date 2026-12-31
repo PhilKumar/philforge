@@ -176,6 +176,24 @@ class PhilsOwnScript(unittest.TestCase):
             },
         )
 
+    def test_a_period_picked_by_hand_and_the_timeframes_own_where_it_cannot_fit(self):
+        self.assertEqual(mc.chosen_span(5, "auto"), "day")
+        self.assertEqual(mc.chosen_span(5, "month"), "month")
+        self.assertEqual(mc.chosen_span(60, "day"), "day")
+        self.assertEqual(mc.chosen_span(1440, "day"), "month")
+        self.assertEqual(mc.chosen_span(10080, "week"), "year")
+        self.assertEqual(mc.chosen_span(10080, "quarter"), "quarter")
+        self.assertRaises(ValueError, mc.chosen_span, 5, "fortnight")
+        self.assertEqual(mc.period_of(_bars(1, 375, "2026-12-31")[0]["t"], "quarter"), "2026-Q4")
+
+    def test_last_months_levels_on_a_5_minute_chart_come_from_the_daily_candles(self):
+        daily = [{"t": b["t"], "o": 1, "h": 10 + i, "l": 1, "c": 5} for i, b in enumerate(_bars(70, 375, "2026-09-10"))]
+        five = _bars(days=2, start="2026-12-09")
+        (got,) = mc.sessions(five, self.CLOSE, span="month", daily=daily)
+        november = [b for b in daily if mc.day_of(b["t"]).startswith("2026-11")]
+        self.assertEqual(got["levels"], mc.day_levels(november))
+        self.assertEqual((got["start"], got["end"]), (five[0]["t"], five[-1]["t"] + 240))  # to 15:29
+
     def test_a_week_reads_the_whole_week_before_it(self):
         bars = _bars(days=13, step=15, start="2026-12-02")  # Wed 2 Dec to Fri 18 Dec
         weeks = {}
@@ -345,6 +363,16 @@ class WhatItAsksDhanFor(unittest.TestCase):
         self.assertEqual(sorted(asked["extra_cpr"]), ["240", "60"])
         self.assertTrue(asked["extra_cpr"]["60"] and plain["openings"])
         self.assertEqual(hourly["pivot_span"], "week")
+
+    def test_the_period_picked_for_the_levels(self):
+        client = _Client(_bars(days=40, step=375, start="2026-11-02"))
+        ask = {"symbol": "NIFTY", "pivots": "week"}
+        week, again, back, bad = self._ask(client, ask, ask, {**ask, "pivots_back": 2}, {**ask, "pivots": "x"})
+        self.assertEqual((week["pivot_span"], again["pivot_span"]), ("week", "week"))
+        self.assertEqual(sorted(a["candle_type"] for a in client.asked), ["5", "D"])
+        self.assertEqual(len(back["sessions"]), 2)
+        self.assertGreater(len(week["sessions"]), 2)
+        self.assertEqual(bad.status_code, 422)
 
     def test_the_weekly_chart(self):
         days = [
