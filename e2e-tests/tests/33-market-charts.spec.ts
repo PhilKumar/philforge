@@ -211,6 +211,24 @@ test('the rest of the TradingView script: opening lines, hourly CPR and the week
   await expect(page.locator('#mc-studies')).toContainText('Weekly pivots');
 });
 
+// Phil, 2026-12-31: "need weely chart to be added as well".
+test('the weekly chart, whose newest candle moves with the price all week', async ({ page }) => {
+  const asked = await open(page, { NIFTY: 25133.5 });
+  await page.route('**/api/market-charts/candles?*timeframe=1w**', (route) => {
+    const monday = at('2026-12-28T09:15:00');
+    const candles = Array.from({ length: 200 }, (_, i) => ({ t: monday - (199 - i) * 604800, o: 25000, h: 25120, l: 24900, c: 25100, v: 0 }));
+    return route.fulfill({ json: { ...payload('NIFTY', '1w'), candles, supertrend: [], flips: [], sessions: [], openings: [], studies: {}, pivot_span: 'year', last_day: at('2026-12-30T09:15:00') } });
+  });
+  await page.locator('#mc-tfs').getByText('W', { exact: true }).click();
+  await expect(page).toHaveURL(/tf=1w/);
+  await expect(page.locator('#mc-studies')).toContainText('Yearly pivots');
+  await page.clock.runFor(3000);
+  await expect.poll(async () => (await chart(page)).last.c).toBe(25133.5);
+  const got = await chart(page);
+  expect(got.bars).toBe(200); // Wednesday is still Monday's candle
+  expect(asked.some((q) => q.includes('timeframe=1w'))).toBe(false);
+});
+
 test('the drawing tools: each one draws, and undo and redo step through them', async ({ page }) => {
   await open(page);
   const box = (await page.locator('#mc-chart').boundingBox())!;

@@ -1706,7 +1706,7 @@ function _pfChartCanvasDrawCrosshair(c, point) {
   var priceText = inRsi ? (typeof c.data.paneLabel === 'function' ? c.data.paneLabel(point.y, p) : Number(p.rsiAt(point.y)).toFixed(2))
     : Number(price).toLocaleString('en-US', { maximumFractionDigits: 2 });
   ctx.font = '9.5px monospace';
-  var priceW = Math.max(ctx.measureText(priceText).width + 10, 42), timeText = _pfChartIst(Math.round(barTime)) + ' IST';
+  var priceW = Math.max(ctx.measureText(priceText).width + 10, 42), timeText = typeof c.data.timeLabel === 'function' ? c.data.timeLabel(barTime) : _pfChartIst(Math.round(barTime)) + ' IST';
   var timeW = Math.max(ctx.measureText(timeText).width + 10, 84);
   // crossFill: a solid label, for a chart whose price lane is full of tags.
   var crossFill = (c.data && c.data.crossFill) || '', crossText = crossFill ? '#ffffff' : PAL.fillRing;

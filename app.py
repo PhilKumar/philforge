@@ -27237,7 +27237,7 @@ async def _market_chart_candles(
     request: Request, name: str, spec: dict, candle_type: str, days: int, session: dict
 ) -> tuple[list[dict], str, bool]:
     """(candles, source, stale) for one series, from memory when that is fresh enough."""
-    key = (str(spec["scrip"]), str(spec["seg"]), candle_type)
+    key = (str(spec["scrip"]), str(spec["seg"]), candle_type, days)
     now = datetime.now(IST)
     ttl = _MARKET_CHART_TTL_SEC if _market_session_open(session, now) else _MARKET_CHART_SHUT_TTL_SEC
 
@@ -27330,7 +27330,7 @@ async def market_chart_candles(
     candles, source, stale = await _market_chart_candles(request, name, spec, candle_type, days, session)
     open_hm = tuple(int(x) for x in session["open"].split(":"))
     close_hm = tuple(int(x) for x in session["close"].split(":"))
-    if tf == "1d":
+    if tf in ("1d", "1w"):
         try:
             five = _market_charts.TIMEFRAMES["5m"]
             bars, _src, _old = await _market_chart_candles(request, name, spec, five[0], five[2], session)
@@ -27339,6 +27339,14 @@ async def market_chart_candles(
             pass  # the finished days are still worth showing
     elif str(minutes) != candle_type:
         candles = _regroup_chart_candles(candles, minutes, open_hm)
+    # The day's move is the day's on every chart, and a week still trading is
+    # told apart from last week's by its newest day.
+    price, last_day = _market_charts.last_and_change(candles), candles[-1]["t"]
+    # The levels are worked out before the weeks are made: the week over New
+    # Year holds days of two years.
+    levels_from = candles
+    if tf == "1w":
+        candles = _market_charts.weekly(candles)
 
     span = _market_charts.pivot_span(minutes)
 
@@ -27349,14 +27357,15 @@ async def market_chart_candles(
             "supertrend": trend["points"],
             "flips": trend["flips"],
             "pivot_span": span,
-            "sessions": _market_charts.sessions(candles, close_hm, span=span),
+            "sessions": _market_charts.sessions(levels_from, close_hm, span=span),
             "openings": _market_charts.openings(candles, minutes, close_hm),
             "extra_cpr": {str(m): _market_charts.extra_cpr(candles, minutes, m, open_hm, close_hm) for m in hours},
             "next_session": None,
             "studies": _market_charts.study_values(candles, wanted, minutes, open_hm),
-            **_market_charts.last_and_change(candles),
+            "last_day": last_day,
+            **price,
         }
-        if tf == "1d":
+        if tf in ("1d", "1w"):
             return out
         nxt = _chart_next_day_cpr(candles, name, minutes, options=False)
         levels = _market_charts.next_levels(candles, nxt["future_t0"], span) if nxt["overlays"] else None

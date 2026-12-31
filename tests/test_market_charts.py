@@ -163,7 +163,17 @@ class PhilsOwnScript(unittest.TestCase):
     def test_which_period_the_levels_come_from(self):
         got = {tf: mc.pivot_span(minutes) for tf, (_, minutes, _) in mc.TIMEFRAMES.items()}
         self.assertEqual(
-            got, {"1m": "day", "3m": "day", "5m": "day", "15m": "day", "30m": "week", "1h": "week", "1d": "month"}
+            got,
+            {
+                "1m": "day",
+                "3m": "day",
+                "5m": "day",
+                "15m": "day",
+                "30m": "week",
+                "1h": "week",
+                "1d": "month",
+                "1w": "year",
+            },
         )
 
     def test_a_week_reads_the_whole_week_before_it(self):
@@ -184,6 +194,14 @@ class PhilsOwnScript(unittest.TestCase):
         self.assertEqual([mc.period_of(s["start"], "month") for s in got], ["2026-11", "2026-12"])
         october = [b for b in bars if mc.day_of(b["t"]).startswith("2026-10")]
         self.assertEqual(got[0]["levels"], mc.day_levels(october))
+
+    def test_a_weekly_bar_is_its_days_and_the_week_still_trading_counts(self):
+        days = _bars(days=7, step=375, start="2026-12-23")  # Wed 23 Dec to Thu 31 Dec
+        for i, b in enumerate(days):
+            b.update(o=100 + i, h=200 + i, l=50 - i, c=150 + i, v=10)
+        got = mc.weekly(days)
+        self.assertEqual([mc.day_of(b["t"]) for b in got], ["2026-12-23", "2026-12-28"])
+        self.assertEqual({k: got[1][k] for k in "ohlcv"}, {"o": 103, "h": 206, "l": 44, "c": 156, "v": 40})
 
     def test_the_next_session_keeps_the_weeks_levels_until_the_week_ends(self):
         bars = _bars(days=13, step=15, start="2026-12-02")
@@ -327,6 +345,23 @@ class WhatItAsksDhanFor(unittest.TestCase):
         self.assertEqual(sorted(asked["extra_cpr"]), ["240", "60"])
         self.assertTrue(asked["extra_cpr"]["60"] and plain["openings"])
         self.assertEqual(hourly["pivot_span"], "week")
+
+    def test_the_weekly_chart(self):
+        days = [
+            {"t": b["t"], "o": 100, "h": 200 + i, "l": 50, "c": 100 + i}
+            for i, b in enumerate(_bars(days=560, step=375, start="2024-11-07"))
+        ]
+        client = _Client(days)
+        week, day = self._ask(client, {"symbol": "NIFTY", "timeframe": "1w"}, {"symbol": "NIFTY", "timeframe": "1d"})
+        self.assertEqual(sorted(a["candle_type"] for a in client.asked), ["5", "D", "D"])
+        self.assertEqual(len(week["candles"]), len({mc.period_of(b["t"], "week") for b in days}))
+        # The price's move is the day's, and the newest day says the week is this one.
+        for key in ("price", "change", "pct", "last_day"):
+            self.assertEqual(week[key], day[key], key)
+        self.assertEqual(week["last_day"], days[-1]["t"])
+        self.assertEqual((week["pivot_span"], week["next_session"], week["openings"]), ("year", None, []))
+        last_year = [b for b in days if mc.day_of(b["t"]).startswith("2025")]
+        self.assertEqual(week["sessions"][-1]["levels"], mc.day_levels(last_year))
 
     def test_the_next_day_starts_where_the_axis_carries_on(self):
         (out,) = self._ask(_Client(_bars(start="2026-12-21")), {"symbol": "NIFTY"})

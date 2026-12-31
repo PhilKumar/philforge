@@ -16,9 +16,10 @@
   'use strict';
 
   var $ = function (id) { return document.getElementById(id); };
-  var TFS = ['1m', '3m', '5m', '15m', '30m', '1h', '1d'];
-  var TF_SEC = { '1m': 60, '3m': 180, '5m': 300, '15m': 900, '30m': 1800, '1h': 3600, '1d': 86400 };
-  var FIT_BARS = { '1m': 190, '3m': 150, '5m': 150, '15m': 125, '30m': 80, '1h': 60, '1d': 140 };
+  var TFS = ['1m', '3m', '5m', '15m', '30m', '1h', '1d', '1w'];
+  var TF_SEC = { '1m': 60, '3m': 180, '5m': 300, '15m': 900, '30m': 1800, '1h': 3600, '1d': 86400, '1w': 604800 };
+  function byDay(tf) { return tf === '1d' || tf === '1w'; } // a bar of a day or more
+  var FIT_BARS = { '1m': 190, '3m': 150, '5m': 150, '15m': 125, '30m': 80, '1h': 60, '1d': 140, '1w': 130 };
   var INDICES = [
     { s: 'NIFTY', tick: 'nifty' }, { s: 'BANKNIFTY', tick: 'banknifty' }, { s: 'SENSEX', tick: 'sensex' },
     // No ticker price for these two: the ticker's midcap row is another index id.
@@ -46,8 +47,8 @@
   ];
   var ORANGE = '#ff9800';
   var OPENING = { ib1: { name: '1H IB', color: '#64748b' }, ib4: { name: '4H IB', color: '#7e57c2' } };
-  // Above 15 minutes the levels are the week's, and on D the month's.
-  var SPAN = { week: { note: 'Weekly pivots', letter: 'W' }, month: { note: 'Monthly pivots', letter: 'M' } };
+  // Above 15 minutes the levels are the week's, and on D the month's, on W the year's.
+  var SPAN = { week: { note: 'Weekly pivots', letter: 'W' }, month: { note: 'Monthly pivots', letter: 'M' }, year: { note: 'Yearly pivots', letter: 'Y' } };
   var MA = { ema: [BLUE, '#f59e0b', '#ab47bc', '#0891b2'], sma: [ORANGE, '#ec4899', '#65a30d', '#6366f1'] };
   // What a pane under the chart holds: the study's lines, its fixed scale (or
   // null to fit what is on screen) and its guide lines.
@@ -233,7 +234,9 @@
     else d.future_bars = 6;
     d.entries = []; d.exits = [];
     d.fit_bars = narrow ? Math.round(FIT_BARS[d.timeframe] * 0.45) : FIT_BARS[d.timeframe];
-    d.fit_pad = 0.22; d.hide_gaps = d.timeframe === '1d';
+    d.fit_pad = 0.22; d.hide_gaps = byDay(d.timeframe);
+    // A bar of a day or more is named by its day; the year tells five years apart.
+    d.timeLabel = byDay(d.timeframe) ? function (t) { return (d.timeframe === '1w' ? 'Week of ' : '') + ist(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }); } : null;
     d.padL = 0; d.padR = narrow ? 88 : 100; d.fontFloor = 1;
     d.padTop = narrow ? 72 : 66; // the plot starts under the words over it
     d.crossFill = document.documentElement.getAttribute('data-theme') === 'light' ? '#131722' : '#475569';
@@ -251,10 +254,10 @@
     var live = data && quotes[data.symbol] && quotes[data.symbol].live;
     if (!live || Date.now() - live.at > 6000 || !data.market_open) return false;
     var bars = data.candles, last = bars[bars.length - 1], now = Date.now() / 1000, price = live.price;
-    if (pfChartIstDay(last.t) !== pfChartIstDay(now)) return false;
+    if (pfChartIstDay(data.last_day || last.t) !== pfChartIstDay(now)) return false;
     var win = pfChartBarWindow(now, TF_SEC[data.timeframe], data.session);
     if (!win) return false;
-    if (data.timeframe === '1d' || win.start <= last.t) {
+    if (byDay(data.timeframe) || win.start <= last.t) {
       data.candles = bars.slice(0, -1).concat([{ t: last.t, o: last.o, h: Math.max(last.h, price), l: Math.min(last.l, price), c: price, v: last.v }]);
     } else {
       data.candles = bars.concat([{ t: win.start, o: price, h: price, l: price, c: price }]);
@@ -286,7 +289,7 @@
       count++;
     }
     // Days first (months on a daily chart), then round clock times in the room left.
-    var from = Math.max(1, Math.ceil(v.tMin)), to = Math.min(bars.length - 1, Math.floor(v.tMax)), daily = data.timeframe === '1d', used = [];
+    var from = Math.max(1, Math.ceil(v.tMin)), to = Math.min(bars.length - 1, Math.floor(v.tMax)), daily = byDay(data.timeframe), used = [];
     function tick(i, label, strong, room) {
       var x = p.xOf(bars[i].t);
       if (x < p.padL + 18 || x > right - 18 || used.some(function (u) { return Math.abs(u - x) < room; })) return;
@@ -296,6 +299,11 @@
       count++;
     }
     var i, d, before;
+    // Five years of weeks have no room for every month: the years come first.
+    if (data.timeframe === '1w') for (i = to; i >= from; i--) {
+      d = ist(bars[i].t);
+      if (d.getUTCFullYear() !== ist(bars[i - 1].t).getUTCFullYear()) tick(i, String(d.getUTCFullYear()), true, 64);
+    }
     for (i = to; i >= from; i--) {
       d = ist(bars[i].t); before = ist(bars[i - 1].t);
       if (daily ? d.getUTCMonth() !== before.getUTCMonth() : d.getUTCDate() !== before.getUTCDate()) {
@@ -383,7 +391,7 @@
     if (state.on.st && data.supertrend.length) { var st = data.supertrend[data.supertrend.length - 1]; add('ST', st.v, st.d > 0 ? '#2e8b3d' : '#e0313f'); }
     // The price tag holds its place; the rest make room above and below it, and
     // the furthest go without one when the column is full.
-    var left = '', win = data.market_open && data.timeframe !== '1d' && pfChartBarWindow(Date.now() / 1000, TF_SEC[data.timeframe], data.session);
+    var left = '', win = data.market_open && !byDay(data.timeframe) && pfChartBarWindow(Date.now() / 1000, TF_SEC[data.timeframe], data.session);
     if (win && pfChartIstDay(last.t) === win.day) left = _pfChartCanvasCountdownText(win.close - Date.now() / 1000);
     var up = lastY - 16, down = lastY + (left ? 29 : 16);
     tags.sort(function (a, b) { return a.y - b.y; });
@@ -624,7 +632,7 @@
     ['ema', 'sma'].forEach(function (id) { if (state.on[id]) state.list[id].forEach(function (n) { study(id.toUpperCase() + ' ' + n, seen(id.toUpperCase() + '_' + n, 'line')); }); });
     if (state.on.st) study('ST ' + state.stPeriod + ',' + state.stMult, at(data.supertrend).v);
     if (state.on.bb) { study('BB ' + state.set.bb.join(','), seen(studyId('bb'), 'upper'), seen(studyId('bb'), 'middle'), seen(studyId('bb'), 'lower')); }
-    if (state.on.vwap) { if (latestOf(values('VWAP', 'line')) != null) study('VWAP', seen('VWAP', 'line')); else note(data.timeframe === '1d' ? 'VWAP: not on a daily chart' : 'VWAP: no volume'); }
+    if (state.on.vwap) { if (latestOf(values('VWAP', 'line')) != null) study('VWAP', seen('VWAP', 'line')); else note(byDay(data.timeframe) ? 'VWAP: not on this timeframe' : 'VWAP: no volume'); }
     if (state.on.orb) { if (latestOf(values(studyId('orb'), 'high')) != null) { study('ORB ' + state.set.orb[0] + 'm', seen(studyId('orb'), 'high'), seen(studyId('orb'), 'low')); } else note('ORB ' + state.set.orb[0] + 'm: not on this timeframe'); }
     if (state.on.vol && !data.candles.some(function (b) { return b.v; })) note('Volume: none here');
     paintPaneNames();
@@ -759,7 +767,7 @@
   // ── Buttons ─────────────────────────────────────────────────
   function paintTfs() {
     $('mc-tfs').replaceChildren.apply($('mc-tfs'), TFS.map(function (tf) {
-      var b = el('button', '', tf === '1d' ? 'D' : tf);
+      var b = el('button', '', tf === '1d' ? 'D' : tf === '1w' ? 'W' : tf);
       b.type = 'button'; b.dataset.tf = tf; b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(tf === state.tf));
       return b;
     }));

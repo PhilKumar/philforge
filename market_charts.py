@@ -32,6 +32,8 @@ TIMEFRAMES: dict[str, tuple[str, int, int]] = {
     "30m": ("15", 30, 60),
     "1h": ("60", 60, 85),
     "1d": ("D", 1440, 730),
+    # Built from daily candles too. Five years: its pivots are the year's.
+    "1w": ("D", 10080, 1825),
 }
 
 # As many past days of levels as Phil's own indicator draws ("Number of Pivots Back").
@@ -86,16 +88,16 @@ def pivot_span(minutes: int) -> str:
     """Which finished period the levels come from, as "Auto" in Phil's own
     TradingView script (My_Indicator/Indicator) has it: the day up to a
     15-minute chart, the week on an intraday chart above it, the month on a
-    daily one."""
-    return "day" if minutes <= 15 else "week" if minutes < 1440 else "month"
+    daily one and the year on a weekly one."""
+    return "day" if minutes <= 15 else "week" if minutes < 1440 else "month" if minutes == 1440 else "year"
 
 
 def period_of(epoch: int, span: str) -> str:
-    """The day, week or month a bar belongs to; later periods sort after earlier ones."""
+    """The day, week, month or year a bar belongs to; later periods sort after earlier ones."""
     day = datetime.fromtimestamp(int(epoch), IST).date()
     if span == "week":
         day -= timedelta(days=day.weekday())
-    return day.isoformat()[:7] if span == "month" else day.isoformat()
+    return day.isoformat()[: {"month": 7, "year": 4}.get(span, 10)]
 
 
 def _shut(epoch: int, close_hm: tuple[int, int]) -> int:
@@ -116,14 +118,14 @@ def sessions(candles: list[dict], close_hm: tuple[int, int], days: int = PIVOT_D
 
     The oldest day has no day before it, so it gets none. The newest day's run
     to its close from the first bar -- they are fixed at the open. The candles
-    start in the middle of a week or a month, whose high and low are then not
+    start in the middle of a week, a month or a year, whose high and low are then not
     the whole one's: nothing is worked out from that one either.
     """
     groups = _by_period(candles, span)
     out = []
     for i in range(1 if span == "day" else 2, len(groups)):
         end = int(groups[i][-1]["t"])
-        if i == len(groups) - 1 and span != "month":
+        if i == len(groups) - 1 and span in ("day", "week"):
             end = max(end, _shut(end, close_hm))
         out.append({"start": int(groups[i][0]["t"]), "end": end, "levels": day_levels(groups[i - 1])})
     return out[-days:]
@@ -262,6 +264,21 @@ def with_today(daily: list[dict], intraday: list[dict]) -> list[dict]:
             "c": bars[-1]["c"],
             "v": sum(b.get("v") or 0 for b in bars),
         }
+    ]
+
+
+def weekly(daily: list[dict]) -> list[dict]:
+    """One bar a week, Monday to Friday, from daily ones; stamped with its first trading day."""
+    return [
+        {
+            "t": days[0]["t"],
+            "o": days[0]["o"],
+            "h": max(b["h"] for b in days),
+            "l": min(b["l"] for b in days),
+            "c": days[-1]["c"],
+            "v": sum(b.get("v") or 0 for b in days),
+        }
+        for days in _by_period(daily, "week")
     ]
 
 
