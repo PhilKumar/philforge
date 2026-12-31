@@ -21368,11 +21368,14 @@ let _selectedLiveTab = 0;     // index of selected tab
 const _LIVE_TRADES_PER_PAGE = 10;
 let _liveClosedPages = {};    // mode:run_id → current page number
 
-// ── Signal report: live's strike against paper's, one row per entry signal ──
+// ── Signal report: live's strike against paper's, after every entry signal ──
 // Phil, 2026-12-30. Built by engine/signal_report.py; a push says when to read.
+// One line until it is opened, and the same blocked entry again and again is one
+// row with a count (Phil, 2026-12-31). Every report is still kept.
 const _SIGNAL_REPORT_FEW = 5;
 let _signalReports = [];
 let _signalReportsAll = false;
+let _signalReportOpen = false;
 
 async function loadSignalReports() {
   try {
@@ -21382,14 +21385,58 @@ async function loadSignalReports() {
     renderSignalReports();
   } catch (e) {
     console.error('Signal report fetch error:', e);
-    const body = document.getElementById('signal-report-body');
-    if (body && !_signalReports.length) body.innerHTML = '<p class="signal-report-empty">Could not load the signal report. Reload the page to try again.</p>';
+    const line = document.getElementById('signal-report-line');
+    if (line && !_signalReports.length) line.textContent = 'Could not load. Reload the page to try again.';
   }
+}
+
+function toggleSignalReport() {
+  _signalReportOpen = !_signalReportOpen;
+  renderSignalReports();
 }
 
 function toggleSignalReports() {
   _signalReportsAll = !_signalReportsAll;
   renderSignalReports();
+}
+
+function _signalReportLiveBought(report) {
+  return (report.books || []).some((b) => b.mode === 'live' && b.status === 'bought');
+}
+
+function _signalReportLine(reports) {
+  if (!reports.length) return 'No entry signal yet';
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const mine = reports.filter((r) => r.date === today);
+  const last = reports[0];
+  const at = escapeHtml(String(last.time || '').slice(0, 5));
+  if (!mine.length) return `No signal today, last on ${escapeHtml(last.date)} at ${at}`;
+  const wrong = mine.filter((r) => r.match === 'differ').length;
+  return `${mine.length} signal${mine.length === 1 ? '' : 's'} today, live bought ${mine.filter(_signalReportLiveBought).length}, last at ${at}`
+    + (wrong ? ` <b class="signal-report-match is-differ">${wrong} did not match</b>` : '');
+}
+
+// The same story on candle after candle becomes one row, newest shown. A buy, a
+// mismatch or a price Dhan refused always keeps a row of its own.
+function _foldSignalReports(reports) {
+  const rows = [];
+  const byStory = new Map();
+  for (const report of reports) {
+    const books = report.books || [];
+    const plain = report.match === 'missing' && !(report.refused || []).length && !books.some((b) => b.status === 'bought');
+    const story = plain && JSON.stringify([report.date, report.side, report.match_text,
+      books.map((b) => [b.mode, b.name, b.broker, b.status, String(b.reason || '').replace(/[\d.,]+/g, '#')])]);
+    const known = story && byStory.get(story);
+    if (known) {
+      known.count += 1;
+      known.first = report.time;
+      continue;
+    }
+    const row = { report, count: 1, first: report.time };
+    rows.push(row);
+    if (story) byStory.set(story, row);
+  }
+  return rows;
 }
 
 function _signalReportBook(book) {
@@ -21405,29 +21452,38 @@ function _signalReportBook(book) {
 
 function renderSignalReports() {
   const body = document.getElementById('signal-report-body');
-  const more = document.getElementById('signal-report-more');
-  if (!body || !more) return;
-  more.hidden = _signalReports.length <= _SIGNAL_REPORT_FEW;
-  more.textContent = _signalReportsAll ? 'Show latest 5' : `Show all ${_signalReports.length}`;
+  const line = document.getElementById('signal-report-line');
+  if (!body || !line) return;
+  line.innerHTML = _signalReportLine(_signalReports);
+  document.getElementById('signal-report-toggle').setAttribute('aria-expanded', String(_signalReportOpen));
+  document.getElementById('signal-report-open').textContent = _signalReportOpen ? 'Hide' : 'Show';
+  body.hidden = !_signalReportOpen;
+  if (!_signalReportOpen) return;
   if (!_signalReports.length) {
-    body.innerHTML = '<p class="signal-report-empty">No entry signal yet. The next one will show here.</p>';
+    body.innerHTML = '<p class="signal-report-empty">After each entry signal, this shows what live picked, what paper picked, and whether they match.</p>';
     return;
   }
   const words = { match: ['Yes', 'is-match'], differ: ['No', 'is-differ'], missing: ['Cannot compare', 'is-missing'] };
-  const rows = (_signalReportsAll ? _signalReports : _signalReports.slice(0, _SIGNAL_REPORT_FEW)).map((r) => {
+  const folded = _foldSignalReports(_signalReports);
+  const rows = (_signalReportsAll ? folded : folded.slice(0, _SIGNAL_REPORT_FEW)).map(({ report: r, count, first }) => {
     const side = (mode) => (r.books || []).filter((b) => b.mode === mode).map(_signalReportBook).join('') || '<span class="signal-report-none">No book running</span>';
     const [word, tone] = words[r.match] || words.missing;
     const refused = (r.refused || []).map((x) =>
       `<div>${escapeHtml(x.at)} ${escapeHtml(x.mode)} ${escapeHtml(x.name)}: ${escapeHtml(x.why)}</div>`).join('');
+    const when = count > 1
+      ? `<strong>${escapeHtml(String(first).slice(0, 5))} to ${escapeHtml(String(r.time).slice(0, 5))}</strong><br>${count} times, latest shown`
+      : `<strong>${escapeHtml(r.time)}</strong>`;
     return `<tr>
-      <td data-label="Signal"><strong>${escapeHtml(r.time)}</strong><br>${escapeHtml(r.date)}<br>${escapeHtml(r.side)}</td>
+      <td data-label="Signal">${when}<br>${escapeHtml(r.date)} ${escapeHtml(r.side)}</td>
       <td data-label="Live">${side('live')}</td>
       <td data-label="Paper">${side('paper')}</td>
       <td data-label="Match"><span class="signal-report-match ${tone}">${word}</span><br>${escapeHtml(r.match_text)}</td>
       <td data-label="Refused by Dhan">${refused || 'None'}</td>
     </tr>`;
   }).join('');
-  body.innerHTML = `<table class="signal-report-table"><thead><tr><th>Signal</th><th>Live</th><th>Paper</th><th>Match</th><th>Refused by Dhan</th></tr></thead><tbody>${rows}</tbody></table>`;
+  const more = folded.length > _SIGNAL_REPORT_FEW
+    ? `<p class="signal-report-more"><button type="button" class="cascade-options-control" onclick="toggleSignalReports()">${_signalReportsAll ? `Show latest ${_SIGNAL_REPORT_FEW}` : `Show all ${folded.length}`}</button></p>` : '';
+  body.innerHTML = `<table class="signal-report-table"><thead><tr><th>Signal (IST)</th><th>Live</th><th>Paper</th><th>Match</th><th>Refused by Dhan</th></tr></thead><tbody>${rows}</tbody></table>${more}`;
 }
 
 function startLiveMonitor() {

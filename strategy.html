@@ -1357,14 +1357,15 @@
     </div>
   </section>
 
-  <!-- Live's strike against paper's, one row per entry signal (Phil, 2026-12-30). -->
-  <section class="signal-report" aria-labelledby="signal-report-title">
-    <header>
-      <h2 id="signal-report-title">Signal report</h2>
-      <p>After every entry signal: what live picked, what paper picked, and whether they match. Times are IST.</p>
-      <button type="button" class="cascade-options-control" id="signal-report-more" onclick="toggleSignalReports()" hidden></button>
-    </header>
-    <div id="signal-report-body" class="signal-report-body"></div>
+  <!-- Live's strike against paper's. ONE LINE until it is opened (Phil, 2026-12-31:
+       "I don't want these detailed unnecessary signal entries blocking the entire page"). -->
+  <section class="signal-report" aria-label="Signal report">
+    <button type="button" class="signal-report-toggle" id="signal-report-toggle" aria-expanded="false" aria-controls="signal-report-body" onclick="toggleSignalReport()">
+      <strong>Signal report</strong>
+      <span id="signal-report-line">Loading</span>
+      <span class="signal-report-open" id="signal-report-open" aria-hidden="true">Show</span>
+    </button>
+    <div id="signal-report-body" class="signal-report-body" hidden></div>
   </section>
 
   <!-- The desk is ONE rounded panel on the hero's own 28px gutter, not a
