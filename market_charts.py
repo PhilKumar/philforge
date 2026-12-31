@@ -12,7 +12,7 @@ formulas, so the page cannot disagree with what the books read.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -82,26 +82,127 @@ def day_levels(bars: list[dict]) -> dict[str, float]:
     return {name: round(value, 2) for name, value in out.items()}
 
 
-def sessions(candles: list[dict], close_hm: tuple[int, int], days: int = PIVOT_DAYS) -> list[dict]:
-    """[{start, end, levels}], oldest first: each day's levels, from the day before it.
+def pivot_span(minutes: int) -> str:
+    """Which finished period the levels come from, as "Auto" in Phil's own
+    TradingView script (My_Indicator/Indicator) has it: the day up to a
+    15-minute chart, the week on an intraday chart above it, the month on a
+    daily one."""
+    return "day" if minutes <= 15 else "week" if minutes < 1440 else "month"
+
+
+def period_of(epoch: int, span: str) -> str:
+    """The day, week or month a bar belongs to; later periods sort after earlier ones."""
+    day = datetime.fromtimestamp(int(epoch), IST).date()
+    if span == "week":
+        day -= timedelta(days=day.weekday())
+    return day.isoformat()[:7] if span == "month" else day.isoformat()
+
+
+def _shut(epoch: int, close_hm: tuple[int, int]) -> int:
+    """The last minute of that bar's own session."""
+    at = datetime.fromtimestamp(int(epoch), IST).replace(hour=close_hm[0], minute=close_hm[1], second=0, microsecond=0)
+    return int(at.timestamp()) - 60
+
+
+def _by_period(candles: list[dict], span: str) -> list[list[dict]]:
+    groups: dict[str, list[dict]] = {}
+    for bar in candles:
+        groups.setdefault(period_of(bar["t"], span), []).append(bar)
+    return [groups[name] for name in sorted(groups)]
+
+
+def sessions(candles: list[dict], close_hm: tuple[int, int], days: int = PIVOT_DAYS, span: str = "day") -> list[dict]:
+    """[{start, end, levels}], oldest first: each period's levels, from the period before it.
 
     The oldest day has no day before it, so it gets none. The newest day's run
-    to its close from the first bar -- they are fixed at the open.
+    to its close from the first bar -- they are fixed at the open. The candles
+    start in the middle of a week or a month, whose high and low are then not
+    the whole one's: nothing is worked out from that one either.
     """
-    by_day: dict[str, list[dict]] = {}
-    for bar in candles:
-        by_day.setdefault(day_of(bar["t"]), []).append(bar)
-    names = sorted(by_day)
+    groups = _by_period(candles, span)
     out = []
-    for i in range(1, len(names)):
-        bars = by_day[names[i]]
-        end = int(bars[-1]["t"])
-        if i == len(names) - 1:
-            opened = datetime.fromtimestamp(int(bars[0]["t"]), IST)
-            shut = opened.replace(hour=close_hm[0], minute=close_hm[1], second=0, microsecond=0)
-            end = max(end, int(shut.timestamp()) - 60)
-        out.append({"start": int(bars[0]["t"]), "end": end, "levels": day_levels(by_day[names[i - 1]])})
+    for i in range(1 if span == "day" else 2, len(groups)):
+        end = int(groups[i][-1]["t"])
+        if i == len(groups) - 1 and span != "month":
+            end = max(end, _shut(end, close_hm))
+        out.append({"start": int(groups[i][0]["t"]), "end": end, "levels": day_levels(groups[i - 1])})
     return out[-days:]
+
+
+def next_levels(candles: list[dict], next_open: int, span: str) -> dict[str, float] | None:
+    """The levels of the session that opens at `next_open`: from the period just
+    finished, or -- in the middle of a week -- the ones already on the chart."""
+    groups = _by_period(candles, span)
+    if period_of(next_open, span) != period_of(candles[-1]["t"], span):
+        return day_levels(groups[-1])
+    return day_levels(groups[-2]) if len(groups) > 2 else None
+
+
+# Phil's script calls these the 1H and the 4H Initial Balance. The 4-hour one
+# is the 05:30-09:30 candle, so on NSE it is the first fifteen minutes.
+OPENINGS = {"ib1": ((9, 15), (10, 15)), "ib4": ((5, 30), (9, 30))}
+
+
+def openings(candles: list[dict], minutes: int, close_hm: tuple[int, int], days: int = PIVOT_DAYS) -> list[dict]:
+    """[{id, start, end, high, low}]: each day's opening high and low, once its window is over.
+
+    None where the bars cannot measure it: a bar that runs over either end of
+    the window (a 30-minute bar over 09:30) holds prices from outside it.
+    """
+    out: list[dict] = []
+    if minutes >= 1440:
+        return out
+    for bars in _by_period(candles, "day")[-days:]:
+        midnight = datetime.fromtimestamp(int(bars[0]["t"]), IST).replace(hour=0, minute=0, second=0, microsecond=0)
+        for name, (start_hm, end_hm) in OPENINGS.items():
+            begin, over = (int(midnight.replace(hour=h, minute=m).timestamp()) for h, m in (start_hm, end_hm))
+            inside = [b for b in bars if b["t"] < over and b["t"] + minutes * 60 > begin]
+            if not inside or inside[0]["t"] < begin or inside[-1]["t"] + minutes * 60 > over:
+                continue
+            if bars[-1]["t"] + minutes * 60 <= over:
+                continue  # still forming, or nothing after it to draw over
+            out.append(
+                {
+                    "id": name,
+                    "start": int(inside[0]["t"]),
+                    "end": max(int(bars[-1]["t"]), _shut(bars[-1]["t"], close_hm)),
+                    "high": round(max(float(b["h"]) for b in inside), 2),
+                    "low": round(min(float(b["l"]) for b in inside), 2),
+                }
+            )
+    return out
+
+
+EXTRA_CPR = (60, 240)
+
+
+def extra_cpr(
+    candles: list[dict], minutes: int, wanted: int, open_hm: tuple[int, int], close_hm: tuple[int, int]
+) -> list[dict]:
+    """[{start, end, levels}]: the CPR, R1-R4 and S1-S4 of each 1- or 4-hour
+    candle, from the one before it. Phil's script calls these the Additional
+    CPR Timeframes. Hours count from the session's open, as on TradingView."""
+    if minutes >= wanted or wanted % minutes:
+        return []
+    groups: dict[int, list[dict]] = {}
+    for bar in candles:
+        at = datetime.fromtimestamp(int(bar["t"]), IST)
+        opened = int(at.replace(hour=open_hm[0], minute=open_hm[1], second=0, microsecond=0).timestamp())
+        if bar["t"] >= opened:
+            groups.setdefault(opened + (int(bar["t"]) - opened) // (wanted * 60) * wanted * 60, []).append(bar)
+    starts = sorted(groups)
+    return [
+        {
+            "start": start,
+            "end": min(start + wanted * 60 - 60, max(_shut(start, close_hm), int(groups[start][-1]["t"]))),
+            "levels": {
+                k: v
+                for k, v in day_levels(groups[before]).items()
+                if k in ("P", "TC", "BC") or (k[1:] in "1234" and len(k) == 2)
+            },
+        }
+        for before, start in zip(starts, starts[1:])
+    ][-PIVOT_DAYS:]
 
 
 def ema_points(candles: list[dict], length: int) -> list[dict]:

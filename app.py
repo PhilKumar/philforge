@@ -27304,8 +27304,11 @@ async def market_chart_candles(
     st_period: int = 10,
     st_multiplier: float = 3.0,
     studies: str = "",
+    cpr: str = "",
 ):
-    """One chart of the Charts page: candles, each day's levels, the Supertrend and the `studies` asked for.
+    """One chart of the Charts page: candles, their levels, the Supertrend and the `studies` asked for.
+
+    `cpr` adds the CPR of the hours it names, in minutes: "60,240".
 
     `ema` is for a page opened before `studies` existed and still up."""
     name = str(symbol or "").strip().upper()
@@ -27315,6 +27318,7 @@ async def market_chart_candles(
         raise HTTPException(status_code=422, detail="EMA 2-200, Supertrend period 2-100 and multiplier 0.5-10.")
     try:
         wanted = _market_charts.parse_studies(studies)
+        hours = [m for m in _market_charts.EXTRA_CPR if str(m) in cpr.split(",")]
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     tf, candle_type, minutes, days = _market_charts.timeframe(timeframe)
@@ -27336,13 +27340,18 @@ async def market_chart_candles(
     elif str(minutes) != candle_type:
         candles = _regroup_chart_candles(candles, minutes, open_hm)
 
+    span = _market_charts.pivot_span(minutes)
+
     def build() -> dict:
         trend = _market_charts.supertrend_points(candles, st_period, st_multiplier)
         out = {
             "ema": _market_charts.ema_points(candles, ema),
             "supertrend": trend["points"],
             "flips": trend["flips"],
-            "sessions": [] if tf == "1d" else _market_charts.sessions(candles, close_hm),
+            "pivot_span": span,
+            "sessions": _market_charts.sessions(candles, close_hm, span=span),
+            "openings": _market_charts.openings(candles, minutes, close_hm),
+            "extra_cpr": {str(m): _market_charts.extra_cpr(candles, minutes, m, open_hm, close_hm) for m in hours},
             "next_session": None,
             "studies": _market_charts.study_values(candles, wanted, minutes, open_hm),
             **_market_charts.last_and_change(candles),
@@ -27350,15 +27359,15 @@ async def market_chart_candles(
         if tf == "1d":
             return out
         nxt = _chart_next_day_cpr(candles, name, minutes, options=False)
-        if nxt["overlays"]:
-            last_day = _market_charts.day_of(candles[-1]["t"])
+        levels = _market_charts.next_levels(candles, nxt["future_t0"], span) if nxt["overlays"] else None
+        if levels:
             # Placed by the next session's own clock, which the chart's axis
             # carries on from past the last bar.
             width = nxt["future_bars"] - nxt["future_gap"]
             out["next_session"] = {
                 "start": nxt["future_t0"],
                 "end": nxt["future_t0"] + width * minutes * 60,
-                "levels": _market_charts.day_levels([b for b in candles if _market_charts.day_of(b["t"]) == last_day]),
+                "levels": levels,
                 "future_bars": nxt["future_bars"],
                 "future_gap": nxt["future_gap"],
                 "future_t0": nxt["future_t0"],

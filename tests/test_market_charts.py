@@ -152,6 +152,79 @@ class TheStudies(unittest.TestCase):
                 mc.parse_studies(bad)
 
 
+class PhilsOwnScript(unittest.TestCase):
+    """The parts of My_Indicator/Indicator that need more than one day's bars.
+
+    Phil, 2026-12-31: "Is all my indicator script added as well?"
+    """
+
+    CLOSE = (15, 30)
+
+    def test_which_period_the_levels_come_from(self):
+        got = {tf: mc.pivot_span(minutes) for tf, (_, minutes, _) in mc.TIMEFRAMES.items()}
+        self.assertEqual(
+            got, {"1m": "day", "3m": "day", "5m": "day", "15m": "day", "30m": "week", "1h": "week", "1d": "month"}
+        )
+
+    def test_a_week_reads_the_whole_week_before_it(self):
+        bars = _bars(days=13, step=15, start="2026-12-02")  # Wed 2 Dec to Fri 18 Dec
+        weeks = {}
+        for b in bars:
+            weeks.setdefault(mc.period_of(b["t"], "week"), []).append(b)
+        self.assertEqual(list(weeks), ["2026-11-30", "2026-12-07", "2026-12-14"])
+        # The first week is cut short by where the candles start, so the week
+        # after it gets nothing rather than levels from half a week.
+        (only,) = mc.sessions(bars, self.CLOSE, span="week")
+        self.assertEqual(only["levels"], mc.day_levels(weeks["2026-12-07"]))
+        self.assertEqual(only["start"], weeks["2026-12-14"][0]["t"])
+
+    def test_a_month_on_the_daily_chart(self):
+        bars = [{"t": b["t"], "o": 1, "h": 10 + i, "l": 1, "c": 5} for i, b in enumerate(_bars(70, 375, "2026-09-10"))]
+        got = mc.sessions(bars, self.CLOSE, span="month")
+        self.assertEqual([mc.period_of(s["start"], "month") for s in got], ["2026-11", "2026-12"])
+        october = [b for b in bars if mc.day_of(b["t"]).startswith("2026-10")]
+        self.assertEqual(got[0]["levels"], mc.day_levels(october))
+
+    def test_the_next_session_keeps_the_weeks_levels_until_the_week_ends(self):
+        bars = _bars(days=13, step=15, start="2026-12-02")
+        monday = int(pd.Timestamp("2026-12-21 09:15", tz="Asia/Kolkata").timestamp())
+        friday = [b for b in bars if mc.period_of(b["t"], "week") == "2026-12-14"]
+        self.assertEqual(mc.next_levels(bars, monday, "week"), mc.day_levels(friday))
+        self.assertEqual(
+            mc.next_levels(bars[:-25], friday[-1]["t"], "week"),
+            mc.sessions(bars, self.CLOSE, span="week")[0]["levels"],
+        )
+
+    def test_the_opening_lines_wait_for_their_window_and_never_guess(self):
+        bars = _bars(days=2)
+        got = {(s["id"], mc.day_of(s["start"])): s for s in mc.openings(bars, 5, self.CLOSE)}
+        self.assertEqual(len(got), 4)
+        hour, first = bars[75:87], bars[75:78]
+        for name, window in (("ib1", hour), ("ib4", first)):
+            line = got[(name, "2026-12-29")]
+            self.assertEqual((line["high"], line["low"]), (max(b["h"] for b in window), min(b["l"] for b in window)))
+        # 10:10 is the hour's last bar: with nothing after it, it is still forming.
+        still = mc.openings(bars[:87], 5, self.CLOSE)
+        self.assertNotIn(("ib1", "2026-12-29"), {(s["id"], mc.day_of(s["start"])) for s in still})
+        # A 30-minute bar runs over 09:30; two of them make the hour.
+        self.assertEqual({s["id"] for s in mc.openings(_bars(days=2, step=30), 30, self.CLOSE)}, {"ib1"})
+        self.assertEqual(mc.openings(bars, 1440, self.CLOSE), [])
+
+    def test_the_cpr_of_each_hour_is_the_hour_before_its(self):
+        bars = _bars(days=2)
+        got = mc.extra_cpr(bars, 5, 60, (9, 15), self.CLOSE)
+        self.assertEqual(len(got), 13)  # seven candles a day, the last of 15 minutes; the first has none before it
+        want = mc.day_levels(bars[:12])
+        self.assertEqual(got[0]["start"], bars[12]["t"])
+        self.assertEqual(got[0]["levels"], {k: want[k] for k in got[0]["levels"]})
+        self.assertEqual(len(got[0]["levels"]), 11)
+        four = mc.extra_cpr(bars, 5, 240, (9, 15), self.CLOSE)
+        self.assertEqual(
+            [time.strftime("%H:%M", time.gmtime(s["start"] + 19800)) for s in four], ["13:15", "09:15", "13:15"]
+        )
+        self.assertEqual(mc.extra_cpr(bars, 60, 60, (9, 15), self.CLOSE), [])
+
+
 class _Client:
     """Only candles exist here: asking this broker for a quote is an error."""
 
@@ -242,6 +315,18 @@ class WhatItAsksDhanFor(unittest.TestCase):
         self.assertEqual({b["v"] for b in five["candles"]}, {1})
         self.assertEqual(half_hour["candles"][0]["v"], 6)  # the six 5-minute bars it was built from
         self.assertEqual(bad.status_code, 422)
+
+    def test_the_levels_name_their_period_and_the_extra_cpr_is_only_sent_when_asked_for(self):
+        plain, asked, hourly = self._ask(
+            _Client(_bars()),
+            {"symbol": "NIFTY"},
+            {"symbol": "NIFTY", "cpr": "60,240,7"},
+            {"symbol": "NIFTY", "timeframe": "1h"},
+        )
+        self.assertEqual((plain["pivot_span"], plain["extra_cpr"]), ("day", {}))
+        self.assertEqual(sorted(asked["extra_cpr"]), ["240", "60"])
+        self.assertTrue(asked["extra_cpr"]["60"] and plain["openings"])
+        self.assertEqual(hourly["pivot_span"], "week")
 
     def test_the_next_day_starts_where_the_axis_carries_on(self):
         (out,) = self._ask(_Client(_bars(start="2026-12-21")), {"symbol": "NIFTY"})

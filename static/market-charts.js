@@ -29,7 +29,9 @@
   var BLUE = '#2962ff', PIVOT = '#d946ef', RED = '#ef3340', GREEN = '#34a853', GREY = '#7c8799';
   var STUDIES = [
     { id: 'cpr', name: 'CPR', color: BLUE }, { id: 'pivots', name: 'Pivots R1-R5, S1-S5', color: RED },
-    { id: 'mids', name: 'Half levels (R0.5, S1.5…)', color: GREEN }, { id: 'pd', name: 'Previous day high and low', color: GREY },
+    { id: 'mids', name: 'Half levels (R0.5, S1.5…)', color: GREEN }, { id: 'pd', name: 'Previous high and low', color: GREY },
+    { id: 'ib1', name: '1H opening high and low', color: '#64748b', hint: 'to 10:15' }, { id: 'ib4', name: '4H opening high and low', color: '#7e57c2', hint: 'to 9:30' },
+    { id: 'cpr1', name: 'CPR of each hour', color: '#0891b2', cpr: '60' }, { id: 'cpr4', name: 'CPR of each 4 hours', color: '#c026d3', cpr: '240' },
     { id: 'st', name: 'Supertrend, Buy and Sell', color: '#4caf50' },
     { id: 'ema', name: 'EMA', color: BLUE, list: 'Lengths' }, { id: 'sma', name: 'SMA', color: '#ff9800', list: 'Lengths' },
     { id: 'bb', name: 'Bollinger Bands', color: '#26a69a', key: 'BB', set: [['Length', 2, 200, 1], ['Deviation', 0.5, 5, 0.1]] },
@@ -43,6 +45,9 @@
     { id: 'atr', name: 'ATR', color: '#b45309', key: 'ATR', pane: true, set: [['Length', 2, 100, 1]] }
   ];
   var ORANGE = '#ff9800';
+  var OPENING = { ib1: { name: '1H IB', color: '#64748b' }, ib4: { name: '4H IB', color: '#7e57c2' } };
+  // Above 15 minutes the levels are the week's, and on D the month's.
+  var SPAN = { week: { note: 'Weekly pivots', letter: 'W' }, month: { note: 'Monthly pivots', letter: 'M' } };
   var MA = { ema: [BLUE, '#f59e0b', '#ab47bc', '#0891b2'], sma: [ORANGE, '#ec4899', '#65a30d', '#6366f1'] };
   // What a pane under the chart holds: the study's lines, its fixed scale (or
   // null to fit what is on screen) and its guide lines.
@@ -80,7 +85,7 @@
   var kept = load('pf-charts', {});
   var state = {
     symbol: String(kept.symbol || 'NIFTY'), tf: TFS.indexOf(kept.tf) >= 0 ? kept.tf : '5m',
-    on: Object.assign({ cpr: true, pivots: true, mids: true, pd: true, ema: true, st: true }, kept.on),
+    on: Object.assign({ cpr: true, pivots: true, mids: true, pd: true, ib1: true, ema: true, st: true }, kept.on),
     list: Object.assign({ ema: [Number(kept.ema) || 20], sma: [50] }, kept.list),
     set: Object.assign({ bb: [20, 2], orb: [15], rsi: [14], macd: [12, 26, 9], srsi: [14], adx: [14], atr: [14] }, kept.set),
     paneShare: Number(kept.paneShare) || 0, fib: FIBS[kept.fib] ? kept.fib : 'tv', stPeriod: Number(kept.stPeriod) || 10, stMult: Number(kept.stMult) || 3,
@@ -137,7 +142,7 @@
     if (fresh) { data = null; hover = null; _pfChartCanvasTeardown(); $('mc-chart').replaceChildren(); message('Loading ' + state.symbol + '…'); paintLegend(); }
     try {
       var res = await fetch('/api/market-charts/candles?' + new URLSearchParams({
-        symbol: state.symbol, timeframe: state.tf, studies: studyIds().join(','), st_period: state.stPeriod, st_multiplier: state.stMult
+        symbol: state.symbol, timeframe: state.tf, studies: studyIds().join(','), cpr: STUDIES.filter(function (s) { return s.cpr && state.on[s.id]; }).map(function (s) { return s.cpr; }).join(','), st_period: state.stPeriod, st_multiplier: state.stMult
       }), { credentials: 'same-origin', cache: 'no-store' });
       var got = await res.json().catch(function () { return {}; });
       if (mine !== request) return;
@@ -177,6 +182,20 @@
         d.overlays.push({
           color: lv.color, dash: dotted ? [2, 3] : [], width: dotted ? 0.9 : 1.1, opacity: lv.group === 'mids' ? 0.6 : 0.85,
           points: [{ t: s.start, price: s.levels[lv.k] }, { t: s.end, price: s.levels[lv.k] }]
+        });
+      });
+    });
+    function level(color, width, dash, opacity, s, price) {
+      d.overlays.push({ color: color, width: width, dash: dash, opacity: opacity, points: [{ t: s.start, price: price }, { t: s.end, price: price }] });
+    }
+    (d.openings || []).forEach(function (s) {
+      if (state.on[s.id]) [s.high, s.low].forEach(function (price) { level(OPENING[s.id].color, 1.1, [6, 4], 0.9, s, price); });
+    });
+    STUDIES.forEach(function (s) {
+      if (s.cpr && state.on[s.id]) ((d.extra_cpr || {})[s.cpr] || []).forEach(function (part) {
+        Object.keys(part.levels).forEach(function (k) {
+          var middle = k === 'P' || k === 'TC' || k === 'BC';
+          level(middle ? s.color : k[0] === 'R' ? RED : GREEN, middle ? 1.8 : 0.9, [], middle ? 0.8 : 0.5, part, part.levels[k]);
         });
       });
     });
@@ -235,7 +254,7 @@
     var win = pfChartBarWindow(now, TF_SEC[data.timeframe], data.session);
     if (!win) return false;
     if (data.timeframe === '1d' || win.start <= last.t) {
-      data.candles = bars.slice(0, -1).concat([{ t: last.t, o: last.o, h: Math.max(last.h, price), l: Math.min(last.l, price), c: price }]);
+      data.candles = bars.slice(0, -1).concat([{ t: last.t, o: last.o, h: Math.max(last.h, price), l: Math.min(last.l, price), c: price, v: last.v }]);
     } else {
       data.candles = bars.concat([{ t: win.start, o: price, h: price, l: price, c: price }]);
     }
@@ -301,6 +320,7 @@
     text(ctx, str, x + 5, y + 0.5, '#ffffff', 'left', '600 10px "JetBrains Mono", monospace');
   }
 
+  function levelName(k) { var span = data && SPAN[data.pivot_span]; return span && k.slice(0, 2) === 'PD' ? 'P' + span.letter + k[2] : k; }
   function drawTags(p, c) {
     if (!data) return;
     var ctx = c.ctx, right = p.padL + p.plotW, bars = data.candles, last = bars[bars.length - 1], PAL = _pfChartPalette();
@@ -318,8 +338,20 @@
         var y = p.yOf(price) - 7;
         if (taken.some(function (t) { return Math.abs(t - y) < 11; })) return;
         taken.push(y);
-        text(ctx, lv.k, Math.max(x0, p.padL) + 4, y, lv.color, 'left', '10px "JetBrains Mono", monospace');
+        text(ctx, levelName(lv.k), Math.max(x0, p.padL) + 4, y, lv.color, 'left', '10px "JetBrains Mono", monospace');
       });
+    });
+    function named(words, color, s, price) {
+      var x0 = p.xOf(s.start), x1 = p.xOf(s.end);
+      if (x1 < p.padL + 30 || x0 > right || x1 - x0 < 60 || !p.inPrice(price)) return;
+      text(ctx, words, Math.min(x1, right) - 4, p.yOf(price) - 7, color, 'right', '10px "JetBrains Mono", monospace');
+    }
+    (data.openings || []).forEach(function (s) {
+      var o = OPENING[s.id];
+      if (state.on[s.id]) { named(o.name + 'H', o.color, s, s.high); named(o.name + 'L', o.color, s, s.low); }
+    });
+    STUDIES.forEach(function (s) {
+      if (s.cpr && state.on[s.id]) ((data.extra_cpr || {})[s.cpr] || []).forEach(function (part) { named(s.cpr / 60 + 'H CPR', s.color, part, Math.max(part.levels.TC, part.levels.P)); });
     });
     if (state.on.st) (data.flips || []).forEach(function (f) {
       var x = p.xOf(f.t), bar = _pfChartCanvasBarAt(c, f.t);
@@ -340,7 +372,7 @@
     ctx.beginPath(); ctx.rect(right, 0, c.w - right, p.padT + p.plotH); ctx.clip();
     var width = c.w - right - 2, tags = [];
     function add(name, price, fill) { if (price != null && p.inPrice(price)) tags.push({ y: p.yOf(price), str: (name ? name + ' ' : '') + money(price), fill: fill }); }
-    if (newest) LEVELS.forEach(function (lv) { if (state.on[lv.group] && lv.group !== 'mids') add(lv.k, newest.levels[lv.k], lv.color === GREY ? '#4b5563' : lv.color); });
+    if (newest) LEVELS.forEach(function (lv) { if (state.on[lv.group] && lv.group !== 'mids') add(levelName(lv.k), newest.levels[lv.k], lv.color === GREY ? '#4b5563' : lv.color); });
     ['ema', 'sma'].forEach(function (id) {
       if (state.on[id]) state.list[id].forEach(function (n, i) { add(id.toUpperCase() + (state.list[id].length > 1 ? n : ''), latestOf(values(id.toUpperCase() + '_' + n, 'line')), MA[id][i % 4]); });
     });
@@ -587,6 +619,7 @@
     var at = function (list) { return (list || []).find(function (pt) { return pt.t === bar.t; }) || {}; };
     // A bar the server has not numbered yet (the one just opened) reads the last it has.
     function seen(id, line) { var list = values(id, line); return i < list.length ? list[i] : latestOf(list); }
+    if (SPAN[data.pivot_span] && (state.on.cpr || state.on.pivots || state.on.mids || state.on.pd)) note(SPAN[data.pivot_span].note);
     ['ema', 'sma'].forEach(function (id) { if (state.on[id]) state.list[id].forEach(function (n) { study(id.toUpperCase() + ' ' + n, seen(id.toUpperCase() + '_' + n, 'line')); }); });
     if (state.on.st) study('ST ' + state.stPeriod + ',' + state.stMult, at(data.supertrend).v);
     if (state.on.bb) { study('BB ' + state.set.bb.join(','), seen(studyId('bb'), 'upper'), seen(studyId('bb'), 'middle'), seen(studyId('bb'), 'lower')); }
@@ -735,7 +768,7 @@
     if (_pfChartCanvas) _pfChartCanvas.rsiPaneH = 0; // the panes share the height afresh
     paintIndicators(); redress();
     var s = STUDIES.find(function (x) { return x.id === id; });
-    if (on && (s.key || s.list)) fetchChart(false);
+    if (on && (s.key || s.list || s.cpr)) fetchChart(false);
   }
   function buildIndicators() {
     var box = $('mc-ind');

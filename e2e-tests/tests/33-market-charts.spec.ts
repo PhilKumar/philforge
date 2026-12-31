@@ -27,7 +27,7 @@ function studies(ids: string, candles: { c: number }[]) {
   }));
 }
 
-function payload(symbol: string, tf: string, ids = '') {
+function payload(symbol: string, tf: string, ids = '', cpr = '') {
   const candles = [];
   for (const [day, bars] of [['2026-12-29', 75], ['2026-12-30', 21]] as const) {
     for (let i = 0; i < bars; i++) {
@@ -43,6 +43,10 @@ function payload(symbol: string, tf: string, ids = '') {
     supertrend: candles.slice(10).map((b, i) => ({ t: b.t, v: i < 70 ? b.l - 20 : b.h + 20, d: i < 70 ? 1 : -1 })),
     flips: [{ t: candles[80].t, side: 'sell', price: candles[80].h + 20 }],
     sessions: [{ start: at('2026-12-30T09:15:00'), end: at('2026-12-30T15:29:00'), levels }],
+    pivot_span: tf === '1h' ? 'week' : 'day',
+    openings: [{ id: 'ib1', start: at('2026-12-29T09:15:00'), end: at('2026-12-29T15:29:00'), high: 25170, low: 25095 },
+      { id: 'ib4', start: at('2026-12-29T09:15:00'), end: at('2026-12-29T15:29:00'), high: 25165, low: 25098 }],
+    extra_cpr: Object.fromEntries(cpr.split(',').filter(Boolean).map((m) => [m, [{ start: at('2026-12-29T10:15:00'), end: at('2026-12-29T11:14:00'), levels: { P: 25120, TC: 25122, BC: 25118, R1: 25140, S1: 25100 } }]])),
     next_session: null, price: 25105, change: 5, pct: 0.02,
   };
 }
@@ -52,7 +56,7 @@ async function open(page: Page, live: Record<string, number> = {}) {
   await page.route('**/api/market-charts/candles**', (route) => {
     const q = new URL(route.request().url()).searchParams;
     asked.push(q.toString());
-    return route.fulfill({ json: payload(q.get('symbol')!, q.get('timeframe')!, q.get('studies')!) });
+    return route.fulfill({ json: payload(q.get('symbol')!, q.get('timeframe')!, q.get('studies')!, q.get('cpr')!) });
   });
   await page.route('**/api/market-charts/prices', (route) => route.fulfill({ json: { status: 'ok', prices: live, ticker: { at: 1, rows: { nifty: { price: 25105, change: 5, pct: 0.02 } } } } }));
   await page.route('**/api/scalp/underlyings', (route) => route.fulfill({ json: { status: 'ok', stocks: [{ symbol: 'RELIANCE', lot: 500 }, { symbol: 'M&M', lot: 200 }] } }));
@@ -81,12 +85,12 @@ test('it opens on NIFTY 5m with the levels, the EMA, the Supertrend and the time
   await expect(page.locator('#mc-state')).toHaveText('Market open');
   const got = await chart(page);
   expect(got.paint.candles).toBeGreaterThan(50);
-  expect(got.paint.overlays).toBe(10); // nine levels and the EMA
+  expect(got.paint.overlays).toBe(12); // nine levels, the EMA and the first hour's high and low
   expect(got.tags.flips).toBe(1);
   expect(got.tags.countdown).not.toBe('');
   await page.click('#mc-ind-btn');
   await page.uncheck('[data-study="pivots"]');
-  expect((await chart(page)).paint.overlays).toBe(8);
+  expect((await chart(page)).paint.overlays).toBe(10);
   expect(errors).toEqual([]);
   expect(quotes).toEqual([]); // the ticker's own address can ask Dhan for a quote
 });
@@ -186,6 +190,24 @@ test('the other charts\' indicators, on the price and in panes of their own', as
   got = await chart(page);
   expect(got.panes).toEqual(['vol', 'rsi']); // kept for next time
   expect(faults).toEqual([]);
+});
+
+test('the rest of the TradingView script: opening lines, hourly CPR and the week\'s pivots', async ({ page }) => {
+  const asked = await open(page);
+  const before = (await chart(page)).paint.overlays;
+  expect(asked[0]).toContain('cpr=&');
+  await page.click('#mc-ind-btn');
+  await page.uncheck('[data-study="ib1"]');
+  expect((await chart(page)).paint.overlays).toBe(before - 2);
+  await page.check('[data-study="ib4"]');
+  expect((await chart(page)).paint.overlays).toBe(before);
+  await page.check('[data-study="cpr1"]');
+  await expect.poll(async () => (await chart(page)).paint.overlays).toBe(before + 5);
+  expect(asked[asked.length - 1]).toContain('cpr=60&');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#mc-studies')).not.toContainText('Weekly pivots');
+  await page.click('[data-tf="1h"]');
+  await expect(page.locator('#mc-studies')).toContainText('Weekly pivots');
 });
 
 test('the drawing tools: each one draws, and undo and redo step through them', async ({ page }) => {
