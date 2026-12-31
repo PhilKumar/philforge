@@ -184,6 +184,7 @@ test('the other charts\' indicators, on the price and in panes of their own', as
   await page.click('[data-off="macd"]');
   expect((await chart(page)).panes).toEqual(['rsi']);
   await page.locator('[data-symbol="BANKNIFTY"]').click();
+  await expect(page.locator('#mc-chart canvas').first()).toBeVisible(); // the old chart goes at the click
   await expect.poll(async () => (await chart(page)).panes).toEqual(['vol', 'rsi']);
   await page.reload();
   await expect(page.locator('#mc-chart canvas').first()).toBeVisible();
@@ -253,6 +254,18 @@ test('the drawing tools: each one draws, and undo and redo step through them', a
   expect(await kinds()).toEqual([]);
   await page.click('#mc-undo');
   expect((await kinds()).length).toBe(7);
+  await page.mouse.click(box.x + 440, box.y + 490);
+  await expect(page.locator('#mc-draw-bar')).toBeVisible();
+  // A drawing's strip goes with its chart, even while the next one is still loading.
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => { answer = resolve; });
+  await page.route('**/api/market-charts/candles?symbol=BANKNIFTY**', async (route) => { await held; await route.fallback(); });
+  await page.locator('[data-symbol="BANKNIFTY"]').click();
+  await expect(page.locator('#mc-draw-bar')).toBeHidden();
+  answer();
+  await expect(page.locator('#mc-chart canvas').first()).toBeVisible();
+  await page.locator('[data-symbol="NIFTY"]').click();
+  await expect(page.locator('#mc-chart canvas').first()).toBeVisible();
   await page.mouse.click(box.x + 440, box.y + 490);
   await page.click('#mc-draw-bar >> text=Delete');
   expect(await kinds()).not.toContain('hline');

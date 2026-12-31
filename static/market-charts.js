@@ -139,7 +139,8 @@
     again = false;
     var mine = ++request;
     busy = true;
-    if (fresh) { data = null; hover = null; _pfChartCanvasTeardown(); $('mc-chart').replaceChildren(); message('Loading ' + state.symbol + '…'); paintLegend(); }
+    // The strip and the pane names belong to the chart that is going.
+    if (fresh) { paintBar(null); panesKey = ''; $('mc-panes').replaceChildren(); data = null; hover = null; _pfChartCanvasTeardown(); $('mc-chart').replaceChildren(); message('Loading ' + state.symbol + '…'); paintLegend(); }
     try {
       var res = await fetch('/api/market-charts/candles?' + new URLSearchParams({
         symbol: state.symbol, timeframe: state.tf, studies: studyIds().join(','), cpr: STUDIES.filter(function (s) { return s.cpr && state.on[s.id]; }).map(function (s) { return s.cpr; }).join(','), st_period: state.stPeriod, st_multiplier: state.stMult
