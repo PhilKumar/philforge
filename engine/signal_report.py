@@ -9,6 +9,10 @@ and how the attempt ended. All books that signal on the same candle for the same
 side go into one report, sent once they are finished. A book that finishes after
 that sends the report again, marked as an update.
 
+A live book with no money for the trade buys nothing, so its signal fires again
+on every candle. Telegram hears of that LOW_MARGIN_LIMIT times a day per broker
+(Phil, 2026-12-31: "just one or 2 is enough"); the site keeps every report.
+
 IT ONLY WATCHES. Every call from an engine is wrapped so that nothing here can
 raise into an order path, and none of them waits or does any I/O.
 """
@@ -20,6 +24,7 @@ import contextvars
 import functools
 import html
 import logging
+import re
 from datetime import datetime
 from typing import Any, Awaitable, Callable, Optional
 from zoneinfo import ZoneInfo
@@ -36,6 +41,10 @@ LIMIT_SEC = 90.0
 # After sending, how long a late book can still correct the report.
 LATE_SEC = 120.0
 _POLL_SEC = 0.5
+# Telegram messages a day, per broker, about a live entry the funds do not cover.
+LOW_MARGIN_LIMIT = 2
+# Our own capital check, Dhan's RMS refusal and Kite's margin refusal.
+_LOW_MARGIN = re.compile(r"capital check blocked entry|insufficient (?:funds?|balance|margin)|margin shortfall", re.I)
 
 _rounds: dict[tuple, dict] = {}
 _tasks: set = set()
@@ -109,6 +118,7 @@ def signalled(engine, mode: str, candle_time) -> None:
             "legs": {},
             "status": "trying",
             "reason": "",
+            "low_margin": False,
             "entering": False,
             "log_from": 0,
             "round": current,
@@ -146,6 +156,18 @@ def picked(engine, leg_num, leg, *, strike, option_type, expiry, price) -> None:
     book["round"]["changed"] = True
 
 
+def _low_margin_line(said: list) -> str:
+    """The line that says the funds were short, if that is ALL that went wrong.
+
+    Any other error in the same attempt (an order that may be live, a partial
+    fill) needs Phil's eyes, so it is never counted as a low margin repeat.
+    """
+    errors = [str(e["message"]) for e in said if e.get("type") == "error"]
+    if any(not _LOW_MARGIN.search(m) for m in errors if m != "No legs could be entered"):
+        return ""
+    return next((str(e["message"]) for e in said if _LOW_MARGIN.search(str(e["message"]))), "")
+
+
 @_never_raises
 def tried(engine, *, last: bool) -> None:
     """One attempt at the entry is over. `last` is False when live will try again."""
@@ -162,10 +184,13 @@ def tried(engine, *, last: bool) -> None:
             leg["price"] = leg["price"] or round(quote, 2)
             if book["mode"] == "live":
                 leg["fill"] = round(float(position.get("entry_premium") or 0), 2)
-        book["status"], book["reason"] = "bought", ""
+        book["status"], book["reason"], book["low_margin"] = "bought", "", False
     else:
         said = [e for e in engine.event_log[book["log_from"] :] if e.get("type") in ("error", "warning")]
         book["reason"] = str(said[-1]["message"]) if said else "the entry did not go through"
+        short = _low_margin_line(said)
+        book["low_margin"] = bool(short)
+        book["reason"] = short or book["reason"]
         if last:
             book["status"] = "not bought"
     book["round"]["changed"] = True
@@ -259,6 +284,7 @@ def build(current: dict, running: Optional[list] = None) -> dict:
                 "at": book["at"].strftime("%H:%M:%S"),
                 "status": book["status"],
                 "reason": book["reason"],
+                "low_margin": book.get("low_margin", False) and book["status"] == "not bought",
                 "legs": legs,
             }
         )
@@ -326,6 +352,29 @@ def message(report: dict) -> tuple[str, str, str]:
     title = f"{report['side']} Entry Signal" + (" (update)" if report["update"] else "")
     level = "info" if report["match"] == "match" and not report["refused"] else "warn"
     return title, html.escape("\n".join(lines), quote=False), level
+
+
+def low_margin_gate(report: dict, told: Any) -> tuple[bool, str, dict]:
+    """(send to Telegram?, a last line for the message, the new count to save).
+
+    `told` is {"date": ..., "brokers": {name: messages sent}}; a new day starts
+    from nothing. Muted only when every live book that signalled was short of
+    funds and each of their brokers has had its messages for the day.
+    """
+    told = told if isinstance(told, dict) and told.get("date") == report["date"] else {}
+    counts = dict(told.get("brokers") or {})
+    signalled_live = [b for b in report["books"] if b["mode"] == "live" and b["at"]]
+    short = sorted({b["broker"] for b in signalled_live if b.get("low_margin")})
+    if not short:
+        return True, "", {"date": report["date"], "brokers": counts}
+    only_short = all(b.get("low_margin") for b in signalled_live)
+    if only_short and all(counts.get(name, 0) >= LOW_MARGIN_LIMIT for name in short):
+        return False, "", {"date": report["date"], "brokers": counts}
+    for name in short:
+        counts[name] = counts.get(name, 0) + 1
+    done = [name for name in short if counts[name] >= LOW_MARGIN_LIMIT]
+    note = f"Low margin on {' and '.join(done)}: no more messages about it today. See the Live page." if done else ""
+    return True, note, {"date": report["date"], "brokers": counts}
 
 
 # ── Sending it ───────────────────────────────────────────────────────────────

@@ -235,6 +235,58 @@ class SignalReport(unittest.TestCase):
         self.assertEqual(report.keep([first, other], {"id": "a", "n": 2}), [{"id": "a", "n": 2}, other])
         self.assertEqual(len(report.keep([{"id": str(i)} for i in range(80)], first)), 60)
 
+    # ── Low margin: one or two messages a day, not one per candle (Phil, 2026-12-31) ──
+
+    def _short_live(self):
+        """A live book whose funds do not cover the trade: the real capital check runs."""
+        live = self._live()
+        del live._can_enter_trade
+        live._enforce_capital = True
+        live.dhan.async_get_funds = mock.AsyncMock(return_value={"availabelBalance": 100.0})
+        return live
+
+    def test_low_margin_is_told_twice_a_day_then_only_on_the_site(self):
+        live = self._short_live()
+        item = self._run(self._live_signal(live, tries=2))
+        book = self._book(item, "PE_Live")
+        self.assertTrue(book["low_margin"])
+        self.assertIn("Capital check blocked entry", book["reason"])
+        live.dhan.async_place_option_order.assert_not_called()
+
+        told, sent, notes = {}, [], []
+        for _ in range(5):
+            send, note, told = report.low_margin_gate(item, told)
+            sent.append(send)
+            notes.append(bool(note))
+        self.assertEqual(sent, [True, True, False, False, False])
+        self.assertEqual(notes, [False, True, False, False, False])
+        self.assertTrue(report.low_margin_gate({**item, "date": "2099-01-01"}, told)[0])
+
+    def test_a_broker_funds_refusal_counts_but_an_unproven_order_never_does(self):
+        def refused(message):
+            live = self._live()
+            live.dhan.async_place_option_order = mock.AsyncMock(side_effect=Exception(message))
+            self.sent.clear()
+            return self._book(self._run(self._live_signal(live)), "PE_Live")
+
+        self.assertTrue(refused("RMS: You have insufficient funds.")["low_margin"])
+        self.assertFalse(refused("read timed out")["low_margin"])
+
+    def test_other_reports_still_go_out_after_the_low_margin_limit(self):
+        def book(broker, low, at="09:20:00"):
+            return {"mode": "live", "name": broker, "broker": broker, "at": at, "low_margin": low}
+
+        told = {"date": "d", "brokers": {"Dhan": 2}}
+
+        def goes(*books):
+            return report.low_margin_gate({"date": "d", "books": list(books)}, told)[0]
+
+        self.assertFalse(goes(book("Dhan", True)))
+        self.assertFalse(goes(book("Dhan", True), book("Zerodha", False, at="")))  # Zerodha gave no signal
+        self.assertTrue(goes(book("Dhan", False)))
+        self.assertTrue(goes(book("Dhan", True), book("Zerodha", False)))
+        self.assertTrue(goes(book("Zerodha", True)))
+
     def test_names_cannot_break_the_telegram_message(self):
         live = self._live("PE <b>&")
         _, body, _ = report.message(self._run(self._live_signal(live)))

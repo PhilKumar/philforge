@@ -23436,9 +23436,26 @@ def _signal_report_books(user_id: int) -> list:
     return [(mode, e) for mode, e in books if e.running]
 
 
+async def _low_margin_gate(user_id: int, report: dict) -> tuple[bool, str]:
+    """Should this report go to Telegram? Kept on disk, so a restart does not start the count again."""
+    key = f"low_margin_told:{int(user_id)}"
+    try:
+        async with _signal_report_lock:
+            before = json.loads(await _db_mod.get_app_state(key) or "{}")
+            send, note, after = signal_report.low_margin_gate(report, before)
+            if after != before:
+                await _db_mod.set_app_state(key, json.dumps(after))
+        return send, note
+    except Exception as exc:  # noqa: BLE001 - when in doubt, send it
+        _logger.warning("[ALERTS] low margin count failed for %s: %s", user_id, exc)
+        return True, ""
+
+
 async def _publish_signal_report(user_id: int, report: dict) -> None:
     title, body, level = signal_report.message(report)
-    alerter.alert(title, body, level=level)  # first: a failed save must not cost the message
+    send, note = await _low_margin_gate(user_id, report)
+    if send:  # before the save below: a failed save must not cost the message
+        alerter.alert(title, f"{body}\n{note}" if note else body, level=level)
     async with _signal_report_lock:
         reports = signal_report.keep(await _load_signal_reports(user_id), report)
         await _db_mod.set_app_state(_signal_report_key(user_id), json.dumps(reports))
