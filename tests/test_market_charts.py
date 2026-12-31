@@ -175,6 +175,31 @@ class WhatItAsksDhanFor(unittest.TestCase):
 
 
 class TheLivePrices(unittest.TestCase):
+    def setUp(self):
+        # The page's own stream has its tests in test_chart_stream.py.
+        self.stream = mock.Mock(prices=mock.Mock(return_value={}), closes=mock.Mock(return_value={}))
+        patched = mock.patch.object(app_module, "_market_chart_stream", self.stream)
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def test_the_pages_own_stream_wins_and_the_books_is_only_read(self):
+        class Feed:
+            """Only reading exists: subscribing or starting is an error."""
+
+            is_running = True
+
+            def get_all_ltp(self):
+                now = datetime.now(app_module.IST).replace(tzinfo=None)
+                return {13: {"ltp": 25100.0, "time": now}, 25: {"ltp": 62000.0, "time": now}}
+
+        self.stream.prices.return_value = {"NIFTY": 25101.0, "SENSEX": 82000.0}
+        self.stream.closes.return_value = {"SENSEX": 81900.0}
+        with mock.patch.object(app_module, "_market_feed", Feed()):
+            got = asyncio.run(app_module.market_chart_prices(None))
+        self.assertEqual(got["prices"], {"NIFTY": 25101.0, "BANKNIFTY": 62000.0, "SENSEX": 82000.0})
+        self.assertEqual((got["closes"], got["fast"]), ({"SENSEX": 81900.0}, True))
+        self.stream.want.assert_called_once_with()
+
     def test_only_fresh_ticks_already_streamed(self):
         now = datetime.now(app_module.IST).replace(tzinfo=None)
 

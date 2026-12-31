@@ -157,6 +157,7 @@ from engine.cascade_scanner import HIGH_LOOKBACK as CASCADE_SCAN_HIGH_LOOKBACK
 from engine.cascade_scanner import ScanInput
 from engine.cascade_scanner import chart_window as cascade_scan_chart_window
 from engine.cascade_scanner import scan as cascade_scan
+from engine.chart_stream import ChartStream as _ChartStream
 
 # The chart draws the ladder's OWN structures now. `find_swing_anchor`,
 # `find_trendline` and `level_price` still exist for the pre-merge ladders that
@@ -27372,14 +27373,19 @@ _MARKET_CHART_FEED_IDS = {"NIFTY": 13, "BANKNIFTY": 25, "FINNIFTY": 27, "MIDCPNI
 _MARKET_CHART_FEED_MAX_AGE_SEC = 5.0
 _MARKET_CHART_TICKER_ROWS = ("nifty", "banknifty", "sensex", "giftnifty", "vix")
 _MARKET_CHART_TICKER_MAX_AGE_SEC = 120.0
+# NIFTY and SENSEX on a connection of their own, up only while a page watches.
+_market_chart_stream = _ChartStream(
+    credentials=lambda: (config.DHAN_CLIENT_ID, dhan.access_token) if dhan._is_configured() else ("", ""),
+    market_open=lambda: _market_session_open(_scalp_session("NIFTY", options=False), datetime.now(IST)),
+)
 
 
 @app.get("/api/market-charts/prices")
 async def market_chart_prices(request: Request):
-    """Prices the server ALREADY holds: the books' live stream, and the top
-    bar's last ticker. Asks Dhan nothing and subscribes to nothing. The page
-    must not call /api/ticker itself: that one asks Dhan for a quote whenever
-    its 30-second copy has run out."""
+    """Prices the server is streamed: the page's own NIFTY and SENSEX, the books'
+    live stream, and the top bar's last ticker. Never a quote, and nothing is
+    asked of the books' stream. The page must not call /api/ticker itself: that
+    one asks Dhan for a quote whenever its 30-second copy has run out."""
     prices: dict[str, float] = {}
     if _market_feed is not None and _market_feed.is_running:
         ticks = _market_feed.get_all_ltp()
@@ -27391,12 +27397,16 @@ async def market_chart_prices(request: Request):
                 continue
             if abs((now - stamped.replace(tzinfo=None)).total_seconds()) <= _MARKET_CHART_FEED_MAX_AGE_SEC:
                 prices[name] = float(tick["ltp"])
+    _market_chart_stream.want()
+    fast = _market_chart_stream.prices(_MARKET_CHART_FEED_MAX_AGE_SEC)
+    prices.update(fast)
     held, at = _ticker_cache["data"], float(_ticker_cache["timestamp"] or 0)
     ticker = None
     if held and time.time() - at <= _MARKET_CHART_TICKER_MAX_AGE_SEC:
         rows = {name: held[name] for name in _MARKET_CHART_TICKER_ROWS if held.get(name)}
         ticker = {"at": at, "rows": rows}
-    return {"status": "ok", "prices": prices, "ticker": ticker}
+    closes = _market_chart_stream.closes()
+    return {"status": "ok", "prices": prices, "closes": closes, "fast": bool(fast), "ticker": ticker}
 
 
 def _get_scalp_engine(user_id: int | None = None, broker_client: DhanClient | None = None):
@@ -31532,6 +31542,7 @@ async def _shutdown_cleanup():
         except Exception as e:
             print(f"🛑 [Shutdown] Failed to save Terminal Cascade campaigns {owner_id}: {e}")
     shutdown_feed()
+    await _market_chart_stream.stop()
     await alerter.shutdown()
     await _db_mod.close_db()
     print("🛑 [Shutdown] MarketFeed + DB closed")

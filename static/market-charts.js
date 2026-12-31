@@ -7,9 +7,10 @@
  * show, the level names and price tags, and the watchlist.
  *
  * WHAT IT ASKS FOR. Candles once in 20 seconds while the market is open (the
- * server shares one Dhan request between every open page), and every 2 the
- * prices the server already holds: the books' stream and the top bar's last
- * ticker. That one reaches no broker. A hidden tab asks for nothing.
+ * server shares one Dhan request between every open page), and the prices the
+ * server is streamed: twice a second while its own NIFTY and SENSEX stream
+ * runs (engine/chart_stream.py), else every 2 seconds. That one is never a
+ * request to Dhan for a quote. A hidden tab asks for nothing.
  */
 (function () {
   'use strict';
@@ -330,12 +331,20 @@
   }
 
   // ── Watchlist ───────────────────────────────────────────────
+  function fillRow(pick) {
+    var q = quotes[pick.dataset.symbol] || {}, cell = pick.children;
+    cell[1].textContent = q.price ? money(q.price) : '—';
+    cell[2].textContent = q.change == null ? '' : signed(q.change); cell[2].className = side(q.change);
+    cell[3].textContent = q.pct == null ? '' : signed(q.pct) + '%'; cell[3].className = side(q.pct);
+  }
+  // Prices land twice a second: the rows stay, so a click is never lost to one.
+  function paintPrices() { $('mc-watch-list').querySelectorAll('.mc-row-pick').forEach(fillRow); }
   function row(item, own) {
-    var q = quotes[item.s] || {}, box = el('div', 'mc-row' + (item.s === state.symbol ? ' is-on' : '')), pick = el('button', 'mc-row-pick');
+    var box = el('div', 'mc-row' + (item.s === state.symbol ? ' is-on' : '')), pick = el('button', 'mc-row-pick');
     pick.type = 'button'; pick.dataset.symbol = item.s; pick.disabled = !!item.priceOnly;
     if (item.priceOnly) pick.title = 'Price only, no chart';
-    pick.append(el('span', '', item.s), el('span', '', q.price ? money(q.price) : '—'),
-      el('span', side(q.change), q.change == null ? '' : signed(q.change)), el('span', side(q.pct), q.pct == null ? '' : signed(q.pct) + '%'));
+    pick.append(el('span', '', item.s), el('span'), el('span'), el('span'));
+    fillRow(pick);
     box.append(pick);
     if (own) { var x = el('button', 'mc-row-drop', '×'); x.type = 'button'; x.dataset.drop = item.s; x.setAttribute('aria-label', 'Remove ' + item.s); box.append(x); }
     return box;
@@ -374,22 +383,32 @@
     tickerSeen = at;
     INDICES.forEach(function (it) {
       var q = ticker && it.tick && ticker.rows[it.tick];
-      if (q && Number(q.price) > 0) quotes[it.s] = Object.assign({}, quotes[it.s], { price: Number(q.price), change: Number(q.change), pct: Number(q.pct), ticker: true });
+      if (q && Number(q.price) > 0) quotes[it.s] = Object.assign({}, fresh(it.s) ? quotes[it.s] : null, { price: Number(q.price), change: Number(q.change), pct: Number(q.pct), ticker: true });
       else if (quotes[it.s] && quotes[it.s].ticker) delete quotes[it.s];
     });
     return true;
   }
+  function fresh(s) { return !!(quotes[s] && quotes[s].live && Date.now() - quotes[s].live.at < 10000); }
+  var fast = false, asking = false;
   async function fetchPrices() {
+    if (asking) return; // a slow answer is waited for, not piled on
+    asking = true;
     try {
       var got = await (await fetch('/api/market-charts/prices', { cache: 'no-store' })).json(), any = takeTicker(got.ticker), moved = false;
+      fast = !!got.fast;
+      // A stream that stopped: a blank row, not the last price for ever.
+      Object.keys(quotes).forEach(function (s) {
+        if (quotes[s].live && !fresh(s) && !(data && s === data.symbol)) { delete quotes[s]; any = true; }
+      });
       Object.keys(got.prices || {}).forEach(function (s) {
-        var q = quotes[s] = quotes[s] || {}, price = Number(got.prices[s]), base = q.change != null && q.price ? q.price - q.change : 0;
+        var q = quotes[s] = quotes[s] || {}, price = Number(got.prices[s]);
+        var base = Number((got.closes || {})[s]) || (q.change != null && q.price ? q.price - q.change : 0);
         q.live = { price: price, at: Date.now() }; q.price = price; any = moved = true;
         if (base > 0) { q.change = price - base; q.pct = q.change / base * 100; }
       });
       if (moved && liveBar()) { _pfChartCanvasRefresh(data, _pfChartCanvasRefreshState()); paintLegend(); }
-      if (any) paintWatch();
-    } catch (e) { /* the candles still refresh */ }
+      if (any) paintPrices();
+    } catch (e) { fast = false; /* the candles still refresh */ } finally { asking = false; }
   }
 
   // ── Find a symbol ───────────────────────────────────────────
@@ -509,11 +528,16 @@
 
   // ── The clock that drives it ────────────────────────────────
   var pricesAt = 0;
+  function pulse() {
+    var gap = !(data && data.market_open) ? 30000 : fast ? 500 : 2000;
+    if (document.hidden || Date.now() - pricesAt < gap) return;
+    pricesAt = Date.now();
+    fetchPrices();
+  }
   function beat() {
     $('mc-clock').textContent = new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata' }) + ' IST';
     if (document.hidden) return;
     var now = Date.now(), open = !!(data && data.market_open);
-    if (now - pricesAt >= (open ? 2000 : 30000)) { pricesAt = now; fetchPrices(); }
     if (!busy && now - loadedAt >= (open ? 20000 : 60000)) fetchChart(false);
     else if (open && data) _pfChartCanvasDraw();
   }
@@ -526,5 +550,6 @@
   fetchChart(true);
   beat();
   setInterval(beat, 1000);
-  document.addEventListener('visibilitychange', beat);
+  setInterval(pulse, 250);
+  document.addEventListener('visibilitychange', function () { beat(); pulse(); });
 })();

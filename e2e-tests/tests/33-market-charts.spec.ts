@@ -92,6 +92,25 @@ test('the forming candle follows the live price, and a new bar opens on time', a
   await expect(page.locator('[data-symbol="NIFTY"]')).toContainText('25,133.50');
 });
 
+test('while its own stream runs it asks twice a second, and SENSEX shows the day\'s change', async ({ page }) => {
+  await open(page);
+  let asked = 0;
+  await page.unroute('**/api/market-charts/prices');
+  await page.route('**/api/market-charts/prices', (route) => {
+    asked++;
+    return route.fulfill({ json: { status: 'ok', prices: { SENSEX: 82000 }, closes: { SENSEX: 81900 }, fast: true, ticker: null } });
+  });
+  await page.clock.runFor(2500);
+  const row = page.locator('.mc-row-pick[data-symbol="SENSEX"]');
+  await expect(row).toContainText('+0.12%');
+  // The row that is on screen is the row that stays: a press is not lost to the next price.
+  await row.evaluate((node) => { (window as unknown as { row: Element }).row = node; });
+  const before = asked;
+  for (let i = 0; i < 8; i++) { await page.clock.runFor(250); await page.waitForTimeout(30); }
+  expect(asked - before).toBeGreaterThanOrEqual(3);
+  expect(await row.evaluate((node) => node === (window as unknown as { row: Element }).row)).toBe(true);
+});
+
 test('timeframe, search, a stock kept in the list, and a drawing that comes back', async ({ page }) => {
   const asked = await open(page);
   await page.click('[data-tf="15m"]');
