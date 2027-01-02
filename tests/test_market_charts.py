@@ -317,7 +317,7 @@ class WhatItAsksDhanFor(unittest.TestCase):
 
     def test_a_first_load_that_fails_says_so(self):
         (out,) = self._ask(_Client([], fail=True), {"symbol": "NIFTY"})
-        self.assertEqual(out.status_code, 502)
+        self.assertEqual(out.status_code, 424)  # a 5xx would lose its reason in error_handlers.py
         self.assertIn("did not load", out.detail)
 
     def test_bad_asks_never_reach_the_broker(self):

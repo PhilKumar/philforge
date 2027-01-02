@@ -1,9 +1,11 @@
 """The US indices on the Charts page: S&P 500, Nasdaq 100 and Dow Jones.
 
-Phil, 2027-01-02: "can we have US indexes added to the watchlist?" Dhan's price
-feed has no US segment, so these come from Yahoo Finance's public chart address,
-which lists all three as real-time. Nothing here goes to a broker, and no book
-reads any of it.
+Phil, 2027-01-02: "can we have US indexes added to the watchlist?" and, when the
+first source (Yahoo) would not serve this server, "Any other Indian brokers?
+Like groww or upstox?". Upstox's API carries global indices, and this app
+already holds a read-only Upstox token for the backtests and the Journal's
+charts. Dhan's API has no US index. Only prices are read here, never an order,
+and no book reads any of it.
 
 NEW YORK'S CLOCK. A US session runs 20:00 to 02:30 IST (19:00 to 01:30 in the
 American summer), over midnight, while the page's numbers (market_charts.py)
@@ -15,10 +17,14 @@ sent to the page, which shows IST.
 
 from __future__ import annotations
 
+import gzip
+import json
 import logging
+import os
+import re
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Callable
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -27,21 +33,36 @@ import requests
 
 IST = ZoneInfo("Asia/Kolkata")
 NEW_YORK = ZoneInfo("America/New_York")
-INDICES = {"S&P 500": "^GSPC", "NASDAQ 100": "^NDX", "DOW JONES": "^DJI"}
+# The page's name -> what Upstox may call it, best first, capitals and digits
+# only: its instrument list names them "S&P", "US Tech 100" and "Dow Jones".
+INDICES = {
+    "S&P 500": ("GSPC", "SPX", "SP500", "SP", "US500"),
+    "NASDAQ 100": ("NDX", "NASDAQ100", "USTECH100", "US100"),
+    "DOW JONES": ("DJI", "DJIA", "DOWJONES", "US30"),
+}
 OPEN_HM, CLOSE_HM = (9, 30), (16, 0)
 # The first hour. The 05:30-09:30 candle of Phil's script is before a US open.
 OPENINGS = {"ib1": ((9, 30), (10, 30))}
 
-_URL = "https://query1.finance.yahoo.com/v8/finance/chart/"
-_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
-}
-# The page's candle -> (Yahoo's name for it, the most days it serves of it).
-_INTERVALS = {"1": ("1m", 6), "5": ("5m", 58), "15": ("15m", 58), "60": ("60m", 700), "D": ("1d", 3650)}
-_PAUSE_SEC = 120.0  # after "too many requests", nothing is asked for this long
+_API = "https://api.upstox.com/v3"
+_LIST = "https://assets.upstox.com/market-quote/instruments/exchange/global.json.gz"
+# The page's candle -> the minutes asked for. An hour is built from quarters, so
+# that it starts at 09:30 whatever clock Upstox lays its own hours on.
+_MINUTES = {"1": 1, "5": 5, "15": 15, "60": 15}
+_CHUNK_DAYS = 28  # Upstox serves a month of these at a time
+_PAUSE_SEC = 60.0  # after "too many requests", nothing is asked for this long
+_LIST_SEC, _PAST_SEC, _LOGIN_SEC = 86400.0, 300.0, 1800.0
 
 _logger = logging.getLogger(__name__)
 _paused_until = 0.0
+_login_at = float("-inf")
+_keys: dict[str, str] = {}
+_keys_at = float("-inf")
+_past: dict[tuple, tuple[float, list]] = {}
+
+
+class Unavailable(RuntimeError):
+    """Why there is no price, in words the page can show."""
 
 
 def to_wall(epoch: int) -> int:
@@ -79,73 +100,181 @@ def in_hours(now: datetime) -> bool:
     return at.weekday() < 5 and OPEN_HM[0] * 60 + OPEN_HM[1] <= minute < CLOSE_HM[0] * 60 + CLOSE_HM[1] + 5
 
 
-def _ask(ticker: str, params: dict) -> dict:
+def _token(renew: bool = False) -> str:
+    """The app's own Upstox token. When it is missing or dead, the app's usual
+    way to get one is tried, at most once in half an hour."""
+    global _login_at
+    held = os.getenv("UPSTOX_ACCESS_TOKEN", "").strip()
+    if held and not renew:
+        return held
+    if time.monotonic() - _login_at >= _LOGIN_SEC:
+        _login_at = time.monotonic()
+        from upstox_token_manager import ensure_fresh_token
+
+        fresh = ensure_fresh_token()
+        if fresh and not (renew and fresh == held):
+            return fresh
+    raise Unavailable("Upstox needs a new login")
+
+
+def _get(path: str, params: dict | None = None) -> Any:
+    """Upstox's `data` for one address."""
     global _paused_until
     if time.monotonic() < _paused_until:
-        raise RuntimeError("Yahoo asked for a pause")
-    reply = requests.get(_URL + quote(ticker), params=params, headers=_HEADERS, timeout=8)
+        raise Unavailable("Upstox asked us to wait a minute")
+    token = _token()
+    for last in (False, True):
+        headers = {"Accept": "application/json", "Authorization": f"Bearer {token}"}
+        try:
+            reply = requests.get(_API + path, params=params, headers=headers, timeout=8)
+        except requests.RequestException as exc:
+            raise Unavailable("Upstox did not answer") from exc
+        if reply.status_code != 401 or last:
+            break
+        token = _token(renew=True)
+    if reply.status_code == 401:
+        raise Unavailable("Upstox needs a new login")
     if reply.status_code == 429:
         _paused_until = time.monotonic() + _PAUSE_SEC
-    reply.raise_for_status()
-    result = (reply.json().get("chart") or {}).get("result") or []
-    if not result:
-        raise RuntimeError("Yahoo sent no chart")
-    return result[0]
+        raise Unavailable("Upstox asked us to wait a minute")
+    if reply.status_code != 200:
+        raise Unavailable(f"Upstox answered with error {reply.status_code}")
+    return reply.json().get("data") or {}
 
 
-def bars_of(result: dict, candle_type: str) -> list[dict]:
-    """Yahoo's chart as the page's bars, on New York's wall clock.
+def pick_keys(rows: list[dict]) -> dict[str, str]:
+    """{the page's name: Upstox's instrument key}, from Upstox's own list."""
+    listed: dict[str, str] = {}
+    for row in rows:
+        key = str(row.get("instrument_key") or "")
+        if not key.startswith("GLOBAL_INDEX|"):
+            continue
+        for word in (key.split("|", 1)[1], row.get("trading_symbol"), row.get("name"), row.get("short_name")):
+            listed.setdefault(re.sub(r"[^A-Z0-9]", "", str(word or "").upper()), key)
+    found = {name: next((listed[w] for w in words if w in listed), "") for name, words in INDICES.items()}
+    return {name: key for name, key in found.items() if key}
 
-    Yahoo adds the newest price as a bar of its own, stamped to the second, and
-    the close as one at 16:00: both belong to the bar they fall in.
+
+def instrument_keys() -> dict[str, str]:
+    global _keys, _keys_at
+    if not _keys or time.monotonic() - _keys_at > _LIST_SEC:
+        try:
+            reply = requests.get(_LIST, timeout=8)
+            reply.raise_for_status()
+            body = gzip.decompress(reply.content) if reply.content[:2] == b"\x1f\x8b" else reply.content
+            _keys = pick_keys(json.loads(body)) or _keys
+            _keys_at = time.monotonic()
+            missing = [name for name in INDICES if name not in _keys]
+            if missing:
+                _logger.warning("[CHARTS PAGE] not on Upstox's list: %s", ", ".join(missing))
+        except Exception as exc:
+            if not _keys:
+                raise Unavailable("Upstox's list of indices did not load") from exc
+    return _keys
+
+
+def _key(name: str) -> str:
+    key = instrument_keys().get(name)
+    if not key:
+        raise Unavailable(f"Upstox does not list {name}")
+    return key
+
+
+def bars_of(rows: list[list], candle_type: str) -> list[dict]:
+    """Upstox's candles ([time, open, high, low, close, volume, ...], any order)
+    as the page's bars, on New York's wall clock.
+
+    Only the cash session is kept: some of these trade round the clock. A price
+    stamped 16:00, the close, belongs to the bar before it.
     """
     step = 86400 if candle_type == "D" else int(candle_type) * 60
-    quotes = ((result.get("indicators") or {}).get("quote") or [{}])[0]
-    columns = [quotes.get(key) or [] for key in ("open", "high", "low", "close")]
-    volumes = quotes.get("volume") or []
     made: dict[int, dict] = {}
-    for i, stamp in enumerate(result.get("timestamp") or []):
-        row = [column[i] if i < len(column) else None for column in columns]
-        if any(v is None or v != v or v <= 0 for v in row):
+    for row in sorted({str(row[0]): row for row in rows}.values(), key=lambda row: datetime.fromisoformat(str(row[0]))):
+        if any(v is None or float(v) != float(v) or float(v) <= 0 for v in row[1:5]):
             continue
-        wall = to_wall(stamp)
-        midnight = datetime.fromtimestamp(wall, IST).replace(hour=0, minute=0, second=0, microsecond=0)
-        opened, shut = (int(midnight.replace(hour=h, minute=m).timestamp()) for h, m in (OPEN_HM, CLOSE_HM))
-        if candle_type == "D":
-            slot = opened
-        elif opened <= wall < shut + 1800:
-            slot = opened + (min(wall, shut - 1) - opened) // step * step
+        stamp = datetime.fromisoformat(str(row[0]))
+        if candle_type == "D":  # a date, not a moment
+            slot = int(stamp.replace(hour=OPEN_HM[0], minute=OPEN_HM[1], second=0, tzinfo=IST).timestamp())
         else:
-            continue
-        o, high, low, c = (round(float(v), 2) for v in row)
-        volume = int((volumes[i] if i < len(volumes) else 0) or 0)
+            wall = to_wall(int(stamp.timestamp()))
+            midnight = datetime.fromtimestamp(wall, IST).replace(hour=0, minute=0, second=0, microsecond=0)
+            opened, shut = (int(midnight.replace(hour=h, minute=m).timestamp()) for h, m in (OPEN_HM, CLOSE_HM))
+            if midnight.weekday() >= 5 or not opened <= wall <= shut:
+                continue
+            slot = opened + (min(wall, shut - 1) - opened) // step * step
+        o, high, low, c = (round(float(v), 2) for v in row[1:5])
+        volume = int((row[5] if len(row) > 5 else 0) or 0)
         bar = made.get(slot)
         if bar is None:
             made[slot] = {"t": slot, "o": o, "h": max(o, high, low, c), "l": min(o, high, low, c), "c": c, "v": volume}
         else:
-            bar.update(h=max(bar["h"], high), l=min(bar["l"], low), c=c)
-            # A day sent twice carries its volume twice.
-            bar["v"] = max(bar["v"], volume) if candle_type == "D" else bar["v"] + volume
+            bar.update(h=max(bar["h"], high), l=min(bar["l"], low), c=c, v=bar["v"] + volume)
     return [made[slot] for slot in sorted(made)]
 
 
-def candles(ticker: str, candle_type: str, days: int) -> list[dict]:
-    interval, most = _INTERVALS[candle_type]
-    now = int(time.time())
-    asked = {"interval": interval, "period1": now - min(days, most) * 86400, "period2": now + 60}
-    return bars_of(_ask(ticker, {**asked, "includePrePost": "false"}), candle_type)
+def _past_rows(key: str, unit: str, interval: int, days: int, today: date) -> list[list]:
+    """Everything up to now that Upstox calls history, kept for five minutes."""
+    at = (key, unit, interval, days, today)
+    hit = _past.get(at)
+    if hit and time.monotonic() - hit[0] < _PAST_SEC:
+        return hit[1]
+    rows, until, first = [], today, today - timedelta(days=days)
+    while until >= first:
+        since = first if unit == "days" else max(first, until - timedelta(days=_CHUNK_DAYS - 1))
+        path = f"/historical-candle/{quote(key, safe='')}/{unit}/{interval}/{until}/{since}"
+        try:
+            part = _get(path).get("candles") or []
+        except Unavailable:
+            if not rows:
+                raise
+            break  # the newest month is here; the chart is only shorter
+        rows += part
+        until = since - timedelta(days=1)
+    if len(_past) > 40:
+        _past.clear()
+    _past[at] = (time.monotonic(), rows)
+    return rows
 
 
-def last_quote(ticker: str) -> dict[str, float | None]:
-    meta = _ask(ticker, {"interval": "1d", "range": "1d"}).get("meta") or {}
-    price = float(meta.get("regularMarketPrice") or 0)
-    before = float(meta.get("previousClose") or meta.get("chartPreviousClose") or 0)
-    if price <= 0:
-        raise RuntimeError("Yahoo sent no price")
-    if before <= 0:
-        return {"price": round(price, 2), "change": None, "pct": None}
-    move = price - before
-    return {"price": round(price, 2), "change": round(move, 2), "pct": round(move / before * 100, 2)}
+def candles(name: str, candle_type: str, days: int) -> list[dict]:
+    key, today = _key(name), datetime.now(IST).date()
+    if candle_type == "D":
+        return bars_of(_past_rows(key, "days", 1, days, today), "D")
+    minutes, rows, wrong = _MINUTES[candle_type], [], None
+    path = f"/historical-candle/intraday/{quote(key, safe='')}/minutes/{minutes}"
+    # History ends with the day before; the day's own bars are another address,
+    # and its answer wins where the two overlap. Either one alone is a chart.
+    for ask in (lambda: _past_rows(key, "minutes", minutes, days, today), lambda: _get(path).get("candles") or []):
+        try:
+            rows += ask()
+        except Unavailable as exc:
+            wrong = exc
+    bars = bars_of(rows, candle_type)
+    if wrong and not bars:
+        raise wrong
+    return bars
+
+
+def last_quotes() -> dict[str, dict]:
+    """{name: {price, change, pct}}, one request for all three."""
+    keys = instrument_keys()
+    got = _get("/market-quote/ltp", {"instrument_key": ",".join(keys.values())})
+    by_key = {str(row.get("instrument_token") or at.replace(":", "|", 1)): row for at, row in got.items()}
+    out = {}
+    for name, key in keys.items():
+        row = by_key.get(key) or {}
+        price, before = float(row.get("last_price") or 0), float(row.get("cp") or 0)
+        if price <= 0:
+            continue
+        move = price - before if before > 0 else None
+        out[name] = {
+            "price": round(price, 2),
+            "change": None if move is None else round(move, 2),
+            "pct": None if move is None else round(move / before * 100, 2),
+        }
+    if not out:
+        raise Unavailable("Upstox sent no US prices")
+    return out
 
 
 def next_session(bars: list[dict], minutes: int, now: datetime, gap: int) -> dict | None:
@@ -165,12 +294,12 @@ class Quotes:
 
     `read` never waits: it hands over what is held and, when that is old, has a
     thread ask again -- every 20 seconds in the US session, every 5 minutes
-    outside it, and ever more slowly while Yahoo refuses.
+    outside it, and ever more slowly while Upstox refuses.
     """
 
     OPEN_SEC, SHUT_SEC, KEEP_SEC = 20.0, 300.0, 1200.0
 
-    def __init__(self, fetch: Callable[[str], dict] = last_quote, start: Callable[[Callable], None] | None = None):
+    def __init__(self, fetch: Callable[[], dict] = last_quotes, start: Callable[[Callable], None] | None = None):
         self._fetch = fetch
         self._start = start or (lambda work: threading.Thread(target=work, name="us-indices", daemon=True).start())
         self._lock = threading.Lock()
@@ -196,20 +325,17 @@ class Quotes:
         return self._busy
 
     def _refresh(self) -> None:
-        got, wrong = {}, None
-        for name, ticker in INDICES.items():
-            try:
-                got[name] = (time.monotonic(), self._fetch(ticker))
-            except Exception as exc:
-                wrong = exc
+        got: dict[str, dict] = {}
+        try:
+            got = self._fetch()
+        except Exception as exc:
+            _logger.warning("[CHARTS PAGE] US index prices: %s", str(exc)[:200])
         with self._lock:
-            self._rows.update(got)
+            now = time.monotonic()
+            self._rows.update({name: (now, row) for name, row in got.items()})
             self._failures = 0 if got else self._failures + 1
-            wait = self.OPEN_SEC if in_hours(datetime.now(IST)) else self.SHUT_SEC
-            if not got:
+            if got:
+                wait = self.OPEN_SEC if in_hours(datetime.now(IST)) else self.SHUT_SEC
+            else:
                 wait = min(60.0 * 2 ** (self._failures - 1), 900.0)
-            elif wrong:
-                wait = max(wait, 60.0)
-            self._next, self._busy = time.monotonic() + wait, False
-        if wrong:
-            _logger.warning("[CHARTS PAGE] US index prices: %s", str(wrong)[:200])
+            self._next, self._busy = now + wait, False

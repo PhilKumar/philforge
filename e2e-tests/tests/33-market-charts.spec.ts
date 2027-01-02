@@ -425,7 +425,7 @@ test('the US indices: prices in the list, and a chart whose day runs over midnig
 test('a failed load says so and offers another try', async ({ page }) => {
   await open(page);
   await page.unroute('**/api/market-charts/candles**');
-  await page.route('**/api/market-charts/candles**', (route) => route.fulfill({ status: 502, json: { detail: 'NIFTY 50 candles did not load.' } }));
+  await page.route('**/api/market-charts/candles**', (route) => route.fulfill({ status: 424, json: { success: false, error: { code: 424, detail: 'NIFTY 50 candles did not load.' } } }));
   await page.reload();
   await expect(page.locator('#mc-message')).toContainText('did not load');
   await expect(page.locator('#mc-message button')).toBeVisible();

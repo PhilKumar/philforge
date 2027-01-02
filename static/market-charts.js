@@ -10,7 +10,7 @@
  * server shares one Dhan request between every open page), and the prices the
  * server is streamed: twice a second while its own NIFTY and SENSEX stream
  * runs (engine/chart_stream.py; the NIFTY 50 are on it too), else every 2 seconds. That one is never a
- * request to Dhan for a quote. The US indices are Yahoo's (us_indices.py). A
+ * request to Dhan for a quote. The US indices are Upstox's (us_indices.py). A
  * hidden tab asks for nothing.
  */
 (function () {
@@ -27,7 +27,7 @@
     { s: 'FINNIFTY' }, { s: 'MIDCPNIFTY' },
     { s: 'GIFT NIFTY', tick: 'giftnifty', priceOnly: true }, { s: 'INDIA VIX', tick: 'vix', priceOnly: true }
   ];
-  // From Yahoo Finance, not Dhan, which has no US prices (us_indices.py).
+  // From Upstox: Dhan's API has no US index (us_indices.py).
   var US = [{ s: 'S&P 500' }, { s: 'NASDAQ 100' }, { s: 'DOW JONES' }];
   // The index as it stands since 30-Sep-2026 (market_charts.py has the same list).
   var NIFTY50 = ('ADANIENT ADANIPORTS APOLLOHOSP ASIANPAINT AXISBANK BAJAJ-AUTO BAJAJFINSV BAJFINANCE BEL BHARTIARTL ' +
@@ -203,7 +203,7 @@
       var got = await res.json().catch(function () { return {}; });
       if (mine !== request) return;
       if (res.status === 401) { location.href = '/app'; return; }
-      if (!res.ok || got.status !== 'ok') throw new Error(typeof got.detail === 'string' ? got.detail : 'The chart did not load.');
+      if (!res.ok || got.status !== 'ok') throw new Error((got.error && got.error.detail) || (typeof got.detail === 'string' && got.detail) || 'The chart did not load.');
       message('');
       if (!(quotes[got.symbol] || {}).held) quotes[got.symbol] = { price: got.price, change: got.change, pct: got.pct };
       draw(got);

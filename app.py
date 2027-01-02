@@ -27244,6 +27244,9 @@ _MARKET_CHART_TTL_SEC = 20.0
 _MARKET_CHART_SHUT_TTL_SEC = 300.0
 _MARKET_CHART_RETRY_SEC = 60.0
 _MARKET_CHART_MAX_SERIES = 48
+# "Failed dependency". error_handlers.py keeps the reason of a 5xx from the page,
+# which then could only say that the chart did not load (Phil, 2027-01-02).
+_MARKET_CHART_FAILED = 424
 _market_chart_series: dict[tuple, tuple[float, list, str]] = {}
 _market_chart_failed: dict[tuple, tuple[float, str]] = {}
 _market_chart_locks: dict[int, dict[str, asyncio.Lock]] = {}
@@ -27251,7 +27254,7 @@ _market_chart_locks: dict[int, dict[str, asyncio.Lock]] = {}
 
 def _market_chart_lock(source: str = "dhan") -> asyncio.Lock:
     """One for each place the candles come from, per event loop (a lock belongs to
-    the loop it was first awaited on): a slow Yahoo never holds up NIFTY."""
+    the loop it was first awaited on): a slow Upstox never holds up NIFTY."""
     loop_id = id(asyncio.get_running_loop())
     if loop_id not in _market_chart_locks:
         _market_chart_locks.clear()
@@ -27292,7 +27295,7 @@ async def _market_chart_candles(
     if hit:
         return hit[1], hit[2], False
     american = spec["seg"] == "US"
-    async with _market_chart_lock("yahoo" if american else "dhan"):
+    async with _market_chart_lock("upstox" if american else "dhan"):
         hit = held()
         if hit:
             return hit[1], hit[2], False
@@ -27301,15 +27304,15 @@ async def _market_chart_candles(
         if failed and time.monotonic() - failed[0] < _MARKET_CHART_RETRY_SEC:
             if old:
                 return old[1], old[2], True
-            raise HTTPException(status_code=502, detail=failed[1])
+            raise HTTPException(status_code=_MARKET_CHART_FAILED, detail=failed[1])
         if not american:
             _user, broker_client, _source = await _request_broker_context(request)
             if broker_client is None:
-                raise HTTPException(status_code=503, detail="Connect Dhan to load the candles.")
+                raise HTTPException(status_code=_MARKET_CHART_FAILED, detail="Connect Dhan to load the candles.")
         today = now.date()
         try:
             if american:
-                frame, source = {}, "yahoo"
+                frame, source = {}, "upstox"
                 candles = await asyncio.to_thread(_us_indices.candles, key[0], candle_type, days)
             else:
                 frame, source = await _chart_candles(
@@ -27332,11 +27335,12 @@ async def _market_chart_candles(
                     bar["v"] = int(volume) if volume == volume else 0
         except Exception as exc:
             _logger.warning("[CHARTS PAGE] %s %s candles failed: %s", name, candle_type, str(exc)[:200])
-            message = f"{spec.get('label') or name} candles did not load. Trying again in a minute."
+            why = f": {exc}" if isinstance(exc, _us_indices.Unavailable) else ""
+            message = f"{spec.get('label') or name} candles did not load{why}. Trying again in a minute."
             _market_chart_failed[key] = (time.monotonic(), message)
             if old:
                 return old[1], old[2], True
-            raise HTTPException(status_code=502, detail=message) from exc
+            raise HTTPException(status_code=_MARKET_CHART_FAILED, detail=message) from exc
         _market_chart_failed.pop(key, None)
         if len(_market_chart_series) >= _MARKET_CHART_MAX_SERIES:
             _market_chart_series.pop(min(_market_chart_series, key=lambda k: _market_chart_series[k][0]), None)
@@ -27384,7 +27388,7 @@ async def market_chart_candles(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     now = datetime.now(IST)
     if american:
-        spec = {"scrip": _us_indices.INDICES[name], "seg": "US", "label": name, "kind": "index"}
+        spec = {"scrip": name, "seg": "US", "label": name, "kind": "index"}
         session = _us_indices.session(now)
     else:
         try:
@@ -27395,9 +27399,7 @@ async def market_chart_candles(
     candles, source, stale = await _market_chart_candles(request, name, spec, candle_type, days, session)
     open_hm = tuple(int(x) for x in session["open"].split(":"))
     close_hm = tuple(int(x) for x in session["close"].split(":"))
-    if tf in ("1d", "1w") and american:
-        pass  # Yahoo's daily candles already hold the day still trading
-    elif tf in ("1d", "1w"):
+    if tf in ("1d", "1w"):
         try:
             five = _market_charts.TIMEFRAMES["5m"]
             bars, _src, _old = await _market_chart_candles(request, name, spec, five[0], five[2], session)
@@ -27424,7 +27426,10 @@ async def market_chart_candles(
     # A longer period than the timeframe's own needs days from before the
     # chart's first bar: they are asked for once in 15 minutes, not 20 seconds.
     daily = None
-    if tf not in ("1d", "1w") and span != _market_charts.pivot_span(minutes) and span != "day":
+    farther = span != _market_charts.pivot_span(minutes) and span != "day"
+    if american and not farther:  # Upstox may hold only the newest day's minutes of an index
+        farther = len({_market_charts.period_of(b["t"], span) for b in candles}) < (2 if span == "day" else 3)
+    if tf not in ("1d", "1w") and farther:
         try:
             series = _market_charts.TIMEFRAMES["1d"]
             past, _src, _old = await _market_chart_candles(request, name, spec, series[0], series[2], session, 900.0)
@@ -27493,7 +27498,7 @@ _MARKET_CHART_FEED_IDS = {"NIFTY": 13, "BANKNIFTY": 25, "FINNIFTY": 27, "MIDCPNI
 _MARKET_CHART_FEED_MAX_AGE_SEC = 5.0
 _MARKET_CHART_TICKER_ROWS = ("nifty", "banknifty", "sensex", "giftnifty", "vix")
 _MARKET_CHART_TICKER_MAX_AGE_SEC = 120.0
-_us_quotes = _us_indices.Quotes()  # S&P 500, Nasdaq 100 and Dow Jones, from Yahoo
+_us_quotes = _us_indices.Quotes()  # S&P 500, Nasdaq 100 and Dow Jones, from Upstox
 # A share that trades all day can go some seconds without a trade.
 _MARKET_CHART_STOCK_MAX_AGE_SEC = 60.0
 
