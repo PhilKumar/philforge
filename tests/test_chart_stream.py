@@ -18,8 +18,8 @@ sys.path.insert(0, str(ROOT))
 from engine import chart_stream as cs  # noqa: E402
 
 
-def _packet(code, sid, price):
-    return struct.pack("<BHBIfI", code, 16, 0, sid, price, 0)
+def _packet(code, sid, price, segment=0):
+    return struct.pack("<BHBIfI", code, 16, segment, sid, price, 0)
 
 
 class _Dhan:
@@ -50,12 +50,12 @@ async def _until(check, seconds=5.0):
 
 
 class TheStream(unittest.TestCase):
-    def _run(self, dhan, scenario, *, is_open=lambda: True, login=("id", "token"), **settings):
+    def _run(self, dhan, scenario, *, is_open=lambda: True, login=("id", "token"), stocks=dict, **settings):
         async def go():
             async with websockets.serve(dhan, "127.0.0.1", 0) as server:
                 port = server.sockets[0].getsockname()[1]
                 with mock.patch.multiple(cs, URL=f"ws://127.0.0.1:{port}", **settings):
-                    stream = cs.ChartStream(lambda: login, is_open)
+                    stream = cs.ChartStream(lambda: login, is_open, stocks)
                     try:
                         await scenario(stream)
                     finally:
@@ -78,6 +78,31 @@ class TheStream(unittest.TestCase):
         self.assertEqual(dhan.total, 1)
         self.assertEqual(dhan.asked[0]["RequestCode"], 15)
         self.assertEqual({r["SecurityId"] for r in dhan.asked[0]["InstrumentList"]}, {"13", "51"})
+
+    def test_the_nifty_50_shares_on_the_same_connection(self):
+        # A share can have an index's own number: 13 here is both.
+        dhan = _Dhan(
+            _packet(2, 13, 25100.0), _packet(6, 13, 5000.0, 1), _packet(2, 13, 5050.5, 1), _packet(2, 99, 7.0, 1)
+        )
+
+        async def scenario(stream):
+            stream.want()
+            self.assertTrue(await _until(lambda: stream.stock_prices(5)))
+            self.assertEqual(stream.prices(5), {"NIFTY": 25100.0})
+            self.assertEqual(stream.stock_prices(5), {"ABB": 5050.5})
+            self.assertEqual(stream.closes(), {"ABB": 5000.0})
+
+        self._run(dhan, scenario, stocks=lambda: {13: "ABB", 2885: "RELIANCE"})
+        self.assertEqual(dhan.total, 1)
+        asked = [(r["ExchangeSegment"], r["SecurityId"]) for r in dhan.asked[0]["InstrumentList"]]
+        self.assertEqual(asked, [("IDX_I", "13"), ("IDX_I", "51"), ("NSE_EQ", "13"), ("NSE_EQ", "2885")])
+
+    def test_no_share_ids_never_stops_nifty(self):
+        async def scenario(stream):
+            stream.want()
+            self.assertTrue(await _until(lambda: stream.prices(5)))
+
+        self._run(_Dhan(_packet(2, 13, 25100.0)), scenario, stocks=mock.Mock(side_effect=RuntimeError("no file")))
 
     def test_it_hangs_up_when_no_page_is_watching(self):
         dhan = _Dhan(*[_packet(2, 13, 25100.0)] * 3)

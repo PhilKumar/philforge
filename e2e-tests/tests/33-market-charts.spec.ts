@@ -134,8 +134,8 @@ test('timeframe, search, a stock kept in the list, and a drawing that comes back
   await page.keyboard.type('&m');
   await page.click('[data-mine="M&M"]');
   await page.keyboard.press('Escape');
-  await expect(page.locator('#mc-watch-list')).toContainText('M&M');
-  await page.locator('[data-symbol="M&M"]').click();
+  await expect(page.locator('[data-drop="M&M"]')).toHaveCount(1);
+  await page.locator('[data-symbol="M&M"]').first().click(); // its own row; the NIFTY 50 has it too
   await expect(page.locator('#mc-title')).toHaveText('M&M');
   await page.locator('[data-symbol="NIFTY"]').click();
   await expect(page.locator('#mc-title')).toHaveText('NIFTY 50');
@@ -375,13 +375,32 @@ test('the drawing tools: each one draws, and undo and redo step through them', a
   await expect(page.locator('#mc-draw-bar')).toBeHidden();
 });
 
+// Phil, 2027-01-02: "Add nifty 50 stocks to watch list".
+test('the NIFTY 50 stocks: streamed in market hours, the last closes when it is shut', async ({ page }) => {
+  await open(page);
+  await page.unroute('**/api/market-charts/prices');
+  let body: object = { prices: { RELIANCE: 1510 }, closes: { RELIANCE: 1500 } };
+  await page.route('**/api/market-charts/prices', (route) => route.fulfill({ json: { status: 'ok', prices: {}, ticker: null, us: {}, shut: {}, more: false, ...body } }));
+  await page.clock.runFor(3000);
+  await expect(page.locator('#mc-watch-list .mc-group').last()).toHaveText('NIFTY 50');
+  await expect(page.locator('.mc-row-pick[data-symbol="BSE"]')).toHaveCount(1);
+  const row = page.locator('[data-symbol="RELIANCE"]');
+  await expect(row).toContainText('+10.00');
+  body = { shut: { RELIANCE: { price: 1492, change: -8, pct: -0.53 }, TCS: { price: 3100, change: 31, pct: 1.01 } } };
+  await page.clock.runFor(14_000);
+  await expect(row).toContainText('−8.00');
+  await expect(page.locator('[data-symbol="TCS"]')).toContainText('+1.01%');
+  await row.click();
+  await expect(page.locator('#mc-title')).toHaveText('RELIANCE');
+});
+
 // Phil, 2027-01-02: "can we have US indexes added to the watchlist?"
 test('the US indices: prices in the list, and a chart whose day runs over midnight', async ({ page }) => {
   const us = { 'S&P 500': { price: 6930.5, change: 30.5, pct: 0.44 }, 'NASDAQ 100': { price: 25310, change: -120, pct: -0.47 }, 'DOW JONES': { price: 48100, change: 10, pct: 0.02 } };
   await open(page);
   await page.unroute('**/api/market-charts/prices');
   let asked = 0; // the server's first answer has none yet
-  await page.route('**/api/market-charts/prices', (route) => route.fulfill({ json: { status: 'ok', prices: {}, ticker: null, us: ++asked > 1 ? us : {} } }));
+  await page.route('**/api/market-charts/prices', (route) => route.fulfill({ json: { status: 'ok', prices: {}, ticker: null, us: ++asked > 1 ? us : {}, more: asked < 2 } }));
   await page.route('**/api/market-charts/candles?symbol=S%26P**', (route) => {
     const candles = [];
     for (const [day, bars] of [['2026-12-29', 78], ['2026-12-30', 63]] as const)

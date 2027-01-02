@@ -1,7 +1,8 @@
-"""NIFTY and SENSEX, tick by tick, for the Charts page only.
+"""NIFTY, SENSEX and the NIFTY 50 stocks, tick by tick, for the Charts page only.
 
 Phil, 2026-12-31, asked whether /charts could move like TradingView: "Yes
-nifty and sensex".
+nifty and sensex". And on 2027-01-02: "Add nifty 50 stocks to watch list" --
+they ride on this same one connection, which Dhan lets carry thousands.
 
 A CONNECTION OF ITS OWN, NOT THE BOOKS'. engine/market_feed.py carries the
 prices the live books trade on, and a book's index is only subscribed while
@@ -35,6 +36,9 @@ _quiet.setLevel(logging.WARNING)
 URL = "wss://api-feed.dhan.co"
 # Dhan's own ids on IDX_I, the ones the top bar's ticker asks for.
 INDICES = {13: "NIFTY", 51: "SENSEX"}
+# Dhan's code for each segment in a packet. An id alone does not name a thing:
+# 13 is NIFTY among the indices and a share among the shares.
+_IDX_I, _NSE_EQ = 0, 1
 
 IDLE_SEC = 60.0  # no page has asked for this long: hang up
 SILENT_SEC = 60.0  # connected, but no price for this long: start again
@@ -50,8 +54,16 @@ class Refused(Exception):
 
 
 class ChartStream:
-    def __init__(self, credentials: Callable[[], tuple[str, str]], market_open: Callable[[], bool]):
+    def __init__(
+        self,
+        credentials: Callable[[], tuple[str, str]],
+        market_open: Callable[[], bool],
+        stocks: Callable[[], dict[int, str]] = dict,
+    ):
+        """`stocks` is {Dhan's NSE share id: name}; looked up off the event loop."""
         self._credentials = credentials
+        self._stocks = stocks
+        self._names: dict[tuple[int, int], str] = {(_IDX_I, sid): name for sid, name in INDICES.items()}
         self._market_open = market_open
         self._ticks: dict[str, tuple[float, float]] = {}  # name -> (price, monotonic)
         self._closes: dict[str, float] = {}
@@ -68,8 +80,19 @@ class ChartStream:
             self._task = asyncio.get_running_loop().create_task(self._run())
 
     def prices(self, max_age_sec: float) -> dict[str, float]:
-        now = time.monotonic()
-        return {name: price for name, (price, at) in self._ticks.items() if now - at <= max_age_sec}
+        """NIFTY and SENSEX."""
+        return self._fresh(max_age_sec, True)
+
+    def stock_prices(self, max_age_sec: float) -> dict[str, float]:
+        return self._fresh(max_age_sec, False)
+
+    def _fresh(self, max_age_sec: float, index: bool) -> dict[str, float]:
+        now, indices = time.monotonic(), INDICES.values()
+        return {
+            name: price
+            for name, (price, at) in self._ticks.items()
+            if now - at <= max_age_sec and (name in indices) == index
+        }
 
     def closes(self) -> dict[str, float]:
         """The previous day's close of each, which Dhan sends on subscribing."""
@@ -113,11 +136,21 @@ class ChartStream:
         if not client_id or not token:
             raise Refused("no Dhan login")
         query = urlencode({"version": 2, "token": token, "clientId": client_id, "authType": 2})
+        try:
+            shares = await asyncio.to_thread(self._stocks)
+        except Exception as exc:  # NIFTY and SENSEX do not wait for the shares
+            _logger.warning("[CHART STREAM] no share ids: %s", type(exc).__name__)
+            shares = {}
+        self._names = {(_IDX_I, sid): name for sid, name in INDICES.items()}
+        self._names.update({(_NSE_EQ, int(sid)): name for sid, name in shares.items()})
         secure = await asyncio.to_thread(ssl.create_default_context) if URL.startswith("wss") else None
         async with websockets.connect(
             f"{URL}?{query}", ssl=secure, open_timeout=10, close_timeout=3, logger=_quiet
         ) as ws:
-            rows = [{"ExchangeSegment": "IDX_I", "SecurityId": str(sid)} for sid in INDICES]
+            rows = [
+                {"ExchangeSegment": "IDX_I" if segment == _IDX_I else "NSE_EQ", "SecurityId": str(sid)}
+                for segment, sid in self._names
+            ][:100]  # the most Dhan takes in one message
             await ws.send(json.dumps({"RequestCode": 15, "InstrumentCount": len(rows), "InstrumentList": rows}))
             heard = time.monotonic()
             while self._needed():
@@ -138,8 +171,8 @@ class ChartStream:
             raise Refused("Dhan closed the stream")
         if packet[0] not in (_TICKER, _PREV_CLOSE) or len(packet) < 16:
             return False
-        _code, _size, _segment, sid, price, _extra = struct.unpack("<BHBIfI", packet[:16])
-        name = INDICES.get(sid)
+        _code, _size, segment, sid, price, _extra = struct.unpack("<BHBIfI", packet[:16])
+        name = self._names.get((segment, sid))
         if not name or not 0 < price < 10_000_000:
             return False
         if packet[0] == _PREV_CLOSE:

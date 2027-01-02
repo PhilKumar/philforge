@@ -401,14 +401,19 @@ class WhatItAsksDhanFor(unittest.TestCase):
 class TheLivePrices(unittest.TestCase):
     def setUp(self):
         # The page's own stream has its tests in test_chart_stream.py.
-        self.stream = mock.Mock(prices=mock.Mock(return_value={}), closes=mock.Mock(return_value={}))
+        none = mock.Mock(return_value={})
+        self.stream = mock.Mock(prices=none, closes=mock.Mock(return_value={}), stock_prices=mock.Mock(return_value={}))
         patched = mock.patch.object(app_module, "_market_chart_stream", self.stream)
         patched.start()
         self.addCleanup(patched.stop)
         # And the US indices theirs, in test_us_indices.py.
-        american = mock.patch.object(app_module, "_us_quotes", mock.Mock(read=mock.Mock(return_value={})))
+        american = mock.patch.object(app_module, "_us_quotes", mock.Mock(read=none, busy=False))
         american.start()
         self.addCleanup(american.stop)
+        self.closes = mock.Mock(read=mock.Mock(return_value={}), busy=False)
+        closes = mock.patch.object(app_module, "_market_chart_closes", self.closes)
+        closes.start()
+        self.addCleanup(closes.stop)
 
     def test_the_pages_own_stream_wins_and_the_books_is_only_read(self):
         class Feed:
@@ -440,6 +445,44 @@ class TheLivePrices(unittest.TestCase):
         with mock.patch.object(app_module, "_market_feed", Feed()):
             got = asyncio.run(app_module.market_chart_prices(None))
         self.assertEqual(got["prices"], {"NIFTY": 25100.5})
+
+    def test_the_nifty_50_ride_on_the_same_stream_and_are_kept_for_after_the_close(self):
+        self.stream.stock_prices.return_value = {"RELIANCE": 1500.0}
+        self.stream.closes.return_value = {"RELIANCE": 1490.0}
+        self.closes.read.return_value = {"TCS": {"price": 1.0}}
+        self.closes.busy = True
+        with mock.patch.object(app_module, "_market_feed", None):
+            got = asyncio.run(app_module.market_chart_prices(None))
+        self.assertEqual((got["prices"], got["fast"]), ({"RELIANCE": 1500.0}, False))
+        self.assertEqual((got["shut"], got["more"]), ({"TCS": {"price": 1.0}}, True))
+        today = datetime.now(app_module.IST).date()
+        self.closes.keep.assert_called_once_with(today, {"RELIANCE": 1500.0}, {"RELIANCE": 1490.0})
+
+    def test_the_page_and_the_server_have_the_same_fifty(self):
+        script = (ROOT / "static" / "market-charts.js").read_text("utf-8")
+        listed = script.split("var NIFTY50 = (")[1].split(").split")[0]
+        page = "".join(listed.split("'")[1::2]).split()
+        self.assertEqual(page, list(mc.NIFTY_50))
+        self.assertEqual((len(set(page)), "BSE" in page, "WIPRO" in page), (50, True, False))
+
+    def test_the_last_finished_session(self):
+        for now, want in (
+            ("2026-12-31 11:00", None),
+            ("2026-12-31 15:36", "2026-12-31"),
+            ("2026-12-31 08:00", "2026-12-30"),
+            ("2027-01-02 12:00", "2027-01-01"),
+            ("2026-12-25 12:00", "2026-12-24"),  # Christmas
+        ):
+            moment = datetime.fromisoformat(now).replace(tzinfo=app_module.IST)
+
+            class Clock(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return moment.astimezone(tz)
+
+            with mock.patch.object(app_module, "datetime", Clock):
+                got = app_module._market_chart_finished_day()
+            self.assertEqual(got and got.isoformat(), want, now)
 
     def test_no_stream_no_price(self):
         with mock.patch.object(app_module, "_market_feed", None):

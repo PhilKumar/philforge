@@ -100,6 +100,7 @@ import engine.gap_carry as _gap_carry_mod
 import engine.gap_carry_paper as _gap_carry_paper
 import engine.supertrend_entry as _supertrend_mod
 import engine.supertrend_paper as _supertrend_paper
+import market_charts as _market_charts
 import us_indices as _us_indices
 import webauthn_auth as _webauthn_mod
 from broker import zerodha as _zerodha
@@ -153,6 +154,7 @@ from engine.cascade_scanner import HIGH_LOOKBACK as CASCADE_SCAN_HIGH_LOOKBACK
 from engine.cascade_scanner import ScanInput
 from engine.cascade_scanner import chart_window as cascade_scan_chart_window
 from engine.cascade_scanner import scan as cascade_scan
+from engine.chart_closes import DayCloses as _DayCloses
 from engine.chart_stream import ChartStream as _ChartStream
 
 # The chart draws the ladder's OWN structures now. `find_swing_anchor`,
@@ -27492,16 +27494,62 @@ _MARKET_CHART_FEED_MAX_AGE_SEC = 5.0
 _MARKET_CHART_TICKER_ROWS = ("nifty", "banknifty", "sensex", "giftnifty", "vix")
 _MARKET_CHART_TICKER_MAX_AGE_SEC = 120.0
 _us_quotes = _us_indices.Quotes()  # S&P 500, Nasdaq 100 and Dow Jones, from Yahoo
-# NIFTY and SENSEX on a connection of their own, up only while a page watches.
+# A share that trades all day can go some seconds without a trade.
+_MARKET_CHART_STOCK_MAX_AGE_SEC = 60.0
+
+
+def _market_chart_shares() -> dict[int, str]:
+    """{Dhan's share id: name} of the watchlist's NIFTY 50."""
+    found = {name: ScripMaster.lookup_equity(name) or {} for name in _market_charts.NIFTY_50}
+    return {int(row["security_id"]): name for name, row in found.items() if row.get("security_id")}
+
+
+def _market_chart_finished_day() -> date | None:
+    """NSE's newest finished session while it is shut; None while it trades."""
+    now = datetime.now(IST)
+    session = _scalp_session("NIFTY", options=False)
+    if _market_session_open(session, now):
+        return None
+    day = now.date()
+    if _nse_session_closed(day) or now.strftime("%H:%M") < session["open"]:
+        day -= timedelta(days=1)
+        while _nse_session_closed(day):
+            day -= timedelta(days=1)
+    return day
+
+
+def _market_chart_share_closes(name: str) -> list[tuple[date, float]]:
+    share = ScripMaster.lookup_equity(name) or {}
+    if not share.get("security_id"):
+        return []
+    today = datetime.now(IST).date()
+    frame = dhan.get_historical_data(
+        security_id=str(share["security_id"]),
+        exchange_segment="NSE_EQ",
+        instrument_type="EQUITY",
+        from_date=(today - timedelta(days=14)).isoformat(),
+        to_date=(today + timedelta(days=1)).isoformat(),
+        candle_type="D",
+    )
+    if frame is None or frame.empty:
+        raise RuntimeError("no daily candles came back")
+    return [(stamp.date(), float(close)) for stamp, close in frame["close"].sort_index().items()]
+
+
+_market_chart_closes = _DayCloses(
+    _market_charts.NIFTY_50, fetch=_market_chart_share_closes, finished=_market_chart_finished_day
+)
+# NIFTY, SENSEX and the NIFTY 50 on a connection of their own, up only while a page watches.
 _market_chart_stream = _ChartStream(
     credentials=lambda: (config.DHAN_CLIENT_ID, dhan.access_token) if dhan._is_configured() else ("", ""),
     market_open=lambda: _market_session_open(_scalp_session("NIFTY", options=False), datetime.now(IST)),
+    stocks=_market_chart_shares,
 )
 
 
 @app.get("/api/market-charts/prices")
 async def market_chart_prices(request: Request):
-    """Prices the server is streamed: the page's own NIFTY and SENSEX, the books'
+    """Prices the server is streamed: the page's own NIFTY, SENSEX and NIFTY 50, the books'
     live stream, and the top bar's last ticker. Never a quote, and nothing is
     asked of the books' stream. The page must not call /api/ticker itself: that
     one asks Dhan for a quote whenever its 30-second copy has run out."""
@@ -27519,14 +27567,26 @@ async def market_chart_prices(request: Request):
     _market_chart_stream.want()
     fast = _market_chart_stream.prices(_MARKET_CHART_FEED_MAX_AGE_SEC)
     prices.update(fast)
+    shares = _market_chart_stream.stock_prices(_MARKET_CHART_STOCK_MAX_AGE_SEC)
+    prices.update(shares)
     held, at = _ticker_cache["data"], float(_ticker_cache["timestamp"] or 0)
     ticker = None
     if held and time.time() - at <= _MARKET_CHART_TICKER_MAX_AGE_SEC:
         rows = {name: held[name] for name in _MARKET_CHART_TICKER_ROWS if held.get(name)}
         ticker = {"at": at, "rows": rows}
     closes = _market_chart_stream.closes()
-    american = _us_quotes.read()
-    return {"status": "ok", "prices": prices, "closes": closes, "fast": bool(fast), "ticker": ticker, "us": american}
+    _market_chart_closes.keep(datetime.now(IST).date(), shares, closes)
+    american, shut = _us_quotes.read(), _market_chart_closes.read()
+    return {
+        "status": "ok",
+        "prices": prices,
+        "closes": closes,
+        "fast": bool(fast),
+        "ticker": ticker,
+        "us": american,
+        "shut": shut,
+        "more": _us_quotes.busy or _market_chart_closes.busy,  # the rest is on its way
+    }
 
 
 def _get_scalp_engine(user_id: int | None = None, broker_client: DhanClient | None = None):
@@ -30015,7 +30075,6 @@ async def get_expiry_list(symbol: str):
 # and margin come from Dhan through option_builder.py; the payoff is drawn in
 # the browser. Paper baskets live per user in app_state; live baskets are real
 # orders, one authenticator confirm per basket (auth: broker_order).
-import market_charts as _market_charts
 import option_builder as _ob
 
 _ob_chains = _ob.ChainCache()

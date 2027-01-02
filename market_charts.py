@@ -39,6 +39,17 @@ TIMEFRAMES: dict[str, tuple[str, int, int]] = {
 # As many past days of levels as Phil's own indicator draws ("Number of Pivots Back").
 PIVOT_DAYS = 15
 
+# The watchlist's NIFTY 50 group (Phil, 2027-01-02). NSE changes the index in
+# March and September: BSE took Wipro's place on 30-Sep-2026. The page's own
+# copy is in static/market-charts.js; a test holds the two together.
+NIFTY_50 = tuple(
+    """ADANIENT ADANIPORTS APOLLOHOSP ASIANPAINT AXISBANK BAJAJ-AUTO BAJAJFINSV BAJFINANCE BEL BHARTIARTL
+    BSE CIPLA COALINDIA DRREDDY EICHERMOT ETERNAL GRASIM HCLTECH HDFCBANK HDFCLIFE HINDALCO HINDUNILVR
+    ICICIBANK INDIGO INFY ITC JIOFIN JSWSTEEL KOTAKBANK LT M&M MARUTI MAXHEALTH NESTLEIND NTPC ONGC
+    POWERGRID RELIANCE SBILIFE SBIN SHRIRAMFIN SUNPHARMA TATACONSUM TATASTEEL TCS TECHM TITAN TMPV TRENT
+    ULTRACEMCO""".split()
+)
+
 
 def timeframe(value: str) -> tuple[str, str, int, int]:
     """(label, Dhan candle type, minutes, days back); 5m for anything unknown."""

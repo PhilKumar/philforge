@@ -191,6 +191,10 @@ class Quotes:
         at, row = self._rows.get(name, (0.0, None))
         return row if row and time.monotonic() - at < self.KEEP_SEC else None
 
+    @property
+    def busy(self) -> bool:
+        return self._busy
+
     def _refresh(self) -> None:
         got, wrong = {}, None
         for name, ticker in INDICES.items():

@@ -175,6 +175,8 @@ jobs:
           python -m unittest discover -s "$PWD/tests" -p 'test_sanctuary.py'
           python -m unittest discover -s "$PWD/tests" -p 'test_ws_status_json.py'
           python -m unittest discover -s "$PWD/tests" -p 'test_us_indices.py'
+          python -m unittest discover -s "$PWD/tests" -p 'test_chart_closes.py'
+          python -m unittest discover -s "$PWD/tests" -p 'test_chart_stream.py'
           # The auto mothers surviving a deploy is the one thing whose failure
           # is silent and costs a trading day. It went stale unnoticed on
           # 2026-08-28 because nothing here ran it.

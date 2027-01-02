@@ -9,7 +9,7 @@
  * WHAT IT ASKS FOR. Candles once in 20 seconds while the market is open (the
  * server shares one Dhan request between every open page), and the prices the
  * server is streamed: twice a second while its own NIFTY and SENSEX stream
- * runs (engine/chart_stream.py), else every 2 seconds. That one is never a
+ * runs (engine/chart_stream.py; the NIFTY 50 are on it too), else every 2 seconds. That one is never a
  * request to Dhan for a quote. The US indices are Yahoo's (us_indices.py). A
  * hidden tab asks for nothing.
  */
@@ -29,6 +29,12 @@
   ];
   // From Yahoo Finance, not Dhan, which has no US prices (us_indices.py).
   var US = [{ s: 'S&P 500' }, { s: 'NASDAQ 100' }, { s: 'DOW JONES' }];
+  // The index as it stands since 30-Sep-2026 (market_charts.py has the same list).
+  var NIFTY50 = ('ADANIENT ADANIPORTS APOLLOHOSP ASIANPAINT AXISBANK BAJAJ-AUTO BAJAJFINSV BAJFINANCE BEL BHARTIARTL ' +
+    'BSE CIPLA COALINDIA DRREDDY EICHERMOT ETERNAL GRASIM HCLTECH HDFCBANK HDFCLIFE HINDALCO HINDUNILVR ' +
+    'ICICIBANK INDIGO INFY ITC JIOFIN JSWSTEEL KOTAKBANK LT M&M MARUTI MAXHEALTH NESTLEIND NTPC ONGC ' +
+    'POWERGRID RELIANCE SBILIFE SBIN SHRIRAMFIN SUNPHARMA TATACONSUM TATASTEEL TCS TECHM TITAN TMPV TRENT ' +
+    'ULTRACEMCO').split(' ').map(function (s) { return { s: s }; });
   var MCX = [{ s: 'CRUDEOIL' }, { s: 'CRUDEOILM' }, { s: 'NATURALGAS' }, { s: 'NATGASMINI' }];
   var BLUE = '#2962ff', PIVOT = '#d946ef', RED = '#ef3340', GREEN = '#34a853', GREY = '#7c8799';
   var STUDIES = [
@@ -199,7 +205,7 @@
       if (res.status === 401) { location.href = '/app'; return; }
       if (!res.ok || got.status !== 'ok') throw new Error(typeof got.detail === 'string' ? got.detail : 'The chart did not load.');
       message('');
-      quotes[got.symbol] = { price: got.price, change: got.change, pct: got.pct };
+      if (!(quotes[got.symbol] || {}).held) quotes[got.symbol] = { price: got.price, change: got.change, pct: got.pct };
       draw(got);
     } catch (err) {
       if (mine !== request) return;
@@ -754,8 +760,10 @@
     list.append(el('div', 'mc-group', 'MY STOCKS'));
     if (!state.mine.length) list.append(el('div', 'mc-hint', 'Press + to add a stock.'));
     state.mine.forEach(function (s) { list.append(row({ s: s }, true)); });
+    list.append(el('div', 'mc-group', 'NIFTY 50'));
+    NIFTY50.forEach(function (it) { list.append(row(it)); });
     list.scrollTop = top;
-    if (focus) { var back = Array.from(list.querySelectorAll('[data-symbol]')).find(function (b) { return b.dataset.symbol === focus; }); if (back) back.focus(); }
+    if (focus) { var back = Array.from(list.querySelectorAll('[data-symbol]')).find(function (b) { return b.dataset.symbol === focus; }); if (back) back.focus({ preventScroll: true }); }
   }
   function show(symbol, tf) {
     if (tf) state.tf = tf;
@@ -784,16 +792,17 @@
     });
     return true;
   }
-  // The US rows: the server asks for them when a page does, so its first answer
-  // may be empty, and the page comes back for them sooner than it would.
-  var usTries = 0;
-  function takeUs(got) {
+  // The US rows, and the NIFTY 50's closes while NSE is shut. The server asks for
+  // them when a page does, so its first answers may be part of the list: `more`
+  // says the rest is coming, and the page comes back sooner than it would.
+  var more = true;
+  function takeHeld(list, got) {
     var any = false;
-    usTries = Object.keys(got || {}).length ? 99 : usTries + 1;
-    US.forEach(function (it) {
+    list.forEach(function (it) {
       var q = (got || {})[it.s], was = quotes[it.s];
-      if (q && !(was && was.price === q.price && was.change === q.change)) { quotes[it.s] = { price: q.price, change: q.change, pct: q.pct }; any = true; }
-      else if (!q && was && !(data && data.symbol === it.s)) { delete quotes[it.s]; any = true; }
+      if (was && was.live) return; // streamed: the newer one
+      if (q && !(was && was.price === q.price && was.change === q.change)) { quotes[it.s] = { price: q.price, change: q.change, pct: q.pct, held: true }; any = true; }
+      else if (!q && was && was.held) { delete quotes[it.s]; any = true; }
     });
     return any;
   }
@@ -804,12 +813,12 @@
     asking = true;
     try {
       var got = await (await fetch('/api/market-charts/prices', { cache: 'no-store' })).json(), any = takeTicker(got.ticker), moved = false;
-      any = takeUs(got.us) || any;
-      fast = !!got.fast;
+      fast = !!got.fast; more = !!got.more;
       // A stream that stopped: a blank row, not the last price for ever.
       Object.keys(quotes).forEach(function (s) {
         if (quotes[s].live && !fresh(s) && !(data && s === data.symbol)) { delete quotes[s]; any = true; }
       });
+      any = takeHeld(US, got.us) || any; any = takeHeld(NIFTY50, got.shut) || any;
       Object.keys(got.prices || {}).forEach(function (s) {
         var q = quotes[s] = quotes[s] || {}, price = Number(got.prices[s]);
         var base = Number((got.closes || {})[s]) || (q.change != null && q.price ? q.price - q.change : 0);
@@ -1098,7 +1107,7 @@
   // ── The clock that drives it ────────────────────────────────
   var pricesAt = 0;
   function pulse() {
-    var gap = !(data && data.market_open) ? (usTries < 6 ? 2000 : 30000) : fast ? 500 : 2000;
+    var gap = !(data && data.market_open) ? (more ? 2000 : 30000) : fast ? 500 : 2000;
     if (document.hidden || Date.now() - pricesAt < gap) return;
     pricesAt = Date.now();
     fetchPrices();
