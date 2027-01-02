@@ -413,6 +413,7 @@ test('the US indices: prices in the list, and a chart whose day runs over midnig
   await page.clock.setFixedTime(new Date('2026-12-31T01:12:10+05:30'));
   await page.click('[data-symbol="S&P 500"]');
   await expect(page.locator('#mc-title')).toHaveText('S&P 500');
+  await expect(page.locator('#mc-chart canvas').first()).toBeVisible(); // there is no chart to read until its candles arrive
   await expect.poll(async () => (await chart(page)).bars).toBe(141);
   const got = await page.evaluate(() => {
     const c = (window as unknown as { _pfChartCanvas: { marketAxes: { breaks: number }; marketTags: { countdown: string } } })._pfChartCanvas;
