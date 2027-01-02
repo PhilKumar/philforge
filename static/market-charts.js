@@ -10,7 +10,8 @@
  * server shares one Dhan request between every open page), and the prices the
  * server is streamed: twice a second while its own NIFTY and SENSEX stream
  * runs (engine/chart_stream.py), else every 2 seconds. That one is never a
- * request to Dhan for a quote. A hidden tab asks for nothing.
+ * request to Dhan for a quote. The US indices are Yahoo's (us_indices.py). A
+ * hidden tab asks for nothing.
  */
 (function () {
   'use strict';
@@ -26,6 +27,8 @@
     { s: 'FINNIFTY' }, { s: 'MIDCPNIFTY' },
     { s: 'GIFT NIFTY', tick: 'giftnifty', priceOnly: true }, { s: 'INDIA VIX', tick: 'vix', priceOnly: true }
   ];
+  // From Yahoo Finance, not Dhan, which has no US prices (us_indices.py).
+  var US = [{ s: 'S&P 500' }, { s: 'NASDAQ 100' }, { s: 'DOW JONES' }];
   var MCX = [{ s: 'CRUDEOIL' }, { s: 'CRUDEOILM' }, { s: 'NATURALGAS' }, { s: 'NATGASMINI' }];
   var BLUE = '#2962ff', PIVOT = '#d946ef', RED = '#ef3340', GREEN = '#34a853', GREY = '#7c8799';
   var STUDIES = [
@@ -254,7 +257,7 @@
       var run = [], day = null;
       function flush() { if (run.length > 1) d.overlays.push({ color: l.color, width: l.width, dash: l.dash, points: run }); run = []; }
       list.forEach(function (v, i) {
-        var t = d.candles[i] && d.candles[i].t, on = daily && t != null ? pfChartIstDay(t) : 0;
+        var t = d.candles[i] && d.candles[i].t, on = daily && t != null ? pfChartIstDay(t, d.session) : 0;
         if (v == null || t == null || on !== day) flush();
         day = on;
         if (v != null && t != null) run.push({ t: t, price: v });
@@ -301,7 +304,7 @@
     var live = data && quotes[data.symbol] && quotes[data.symbol].live;
     if (!live || Date.now() - live.at > 6000 || !data.market_open) return false;
     var bars = data.candles, last = bars[bars.length - 1], now = Date.now() / 1000, price = live.price;
-    if (pfChartIstDay(data.last_day || last.t) !== pfChartIstDay(now)) return false;
+    if (pfChartIstDay(data.last_day || last.t, data.session) !== pfChartIstDay(now, data.session)) return false;
     var win = pfChartBarWindow(now, TF_SEC[data.timeframe], data.session);
     if (!win) return false;
     if (byDay(data.timeframe) || win.start <= last.t) {
@@ -377,7 +380,7 @@
     if (!daily && session.show) {
       var seen = -Infinity, half = (p.xOf(bars[1 % bars.length].t) - p.xOf(bars[0].t)) / 2;
       var day = function (x) { if (x < p.padL + 1 || x > right - 1 || x - seen < 8) return; seen = x; breaks++; rule(session, 0.75, x, p.padT, x, floor); };
-      for (i = from; i <= Math.min(bars.length - 1, to + 1); i++) if (pfChartIstDay(bars[i].t) !== pfChartIstDay(bars[i - 1].t)) day(p.xOf(bars[i].t) - half);
+      for (i = from; i <= Math.min(bars.length - 1, to + 1); i++) if (pfChartIstDay(bars[i].t, data.session) !== pfChartIstDay(bars[i - 1].t, data.session)) day(p.xOf(bars[i].t) - half);
       if (nextOf(data)) day(p.xOf(nextOf(data).start) - half);
     }
     c.marketAxes = { breaks: breaks, grid: grid }; // read by the browser test
@@ -464,7 +467,7 @@
     // The price tag holds its place; the rest make room above and below it, and
     // the furthest go without one when the column is full.
     var left = '', win = data.market_open && !byDay(data.timeframe) && pfChartBarWindow(Date.now() / 1000, TF_SEC[data.timeframe], data.session);
-    if (win && pfChartIstDay(last.t) === win.day) left = _pfChartCanvasCountdownText(win.close - Date.now() / 1000);
+    if (win && pfChartIstDay(last.t, data.session) === win.day) left = _pfChartCanvasCountdownText(win.close - Date.now() / 1000);
     var up = lastY - 16, down = lastY + (left ? 29 : 16);
     tags.sort(function (a, b) { return a.y - b.y; });
     tags.filter(function (t) { return t.y < lastY; }).reverse().forEach(function (t) { t.y = Math.min(t.y, up); up = t.y - 16; if (t.y > 8) tagBox(ctx, right + 1, t.y, t.str, t.fill, width); });
@@ -744,6 +747,8 @@
     var list = $('mc-watch-list'), top = list.scrollTop, focus = document.activeElement && document.activeElement.dataset.symbol;
     list.replaceChildren(el('div', 'mc-group', 'INDICES'));
     INDICES.forEach(function (it) { list.append(row(it)); });
+    list.append(el('div', 'mc-group', 'US INDICES'));
+    US.forEach(function (it) { list.append(row(it)); });
     list.append(el('div', 'mc-group', 'COMMODITIES'));
     MCX.forEach(function (it) { list.append(row(it)); });
     list.append(el('div', 'mc-group', 'MY STOCKS'));
@@ -779,6 +784,19 @@
     });
     return true;
   }
+  // The US rows: the server asks for them when a page does, so its first answer
+  // may be empty, and the page comes back for them sooner than it would.
+  var usTries = 0;
+  function takeUs(got) {
+    var any = false;
+    usTries = Object.keys(got || {}).length ? 99 : usTries + 1;
+    US.forEach(function (it) {
+      var q = (got || {})[it.s], was = quotes[it.s];
+      if (q && !(was && was.price === q.price && was.change === q.change)) { quotes[it.s] = { price: q.price, change: q.change, pct: q.pct }; any = true; }
+      else if (!q && was && !(data && data.symbol === it.s)) { delete quotes[it.s]; any = true; }
+    });
+    return any;
+  }
   function fresh(s) { return !!(quotes[s] && quotes[s].live && Date.now() - quotes[s].live.at < 10000); }
   var fast = false, asking = false;
   async function fetchPrices() {
@@ -786,6 +804,7 @@
     asking = true;
     try {
       var got = await (await fetch('/api/market-charts/prices', { cache: 'no-store' })).json(), any = takeTicker(got.ticker), moved = false;
+      any = takeUs(got.us) || any;
       fast = !!got.fast;
       // A stream that stopped: a blank row, not the last price for ever.
       Object.keys(quotes).forEach(function (s) {
@@ -817,7 +836,7 @@
   function found() {
     var q = $('mc-search-input').value.trim().toUpperCase();
     var all = INDICES.filter(function (i) { return !i.priceOnly; }).map(function (i) { return { s: i.s, kind: 'Index' }; })
-      .concat(MCX.map(function (i) { return { s: i.s, kind: 'MCX' }; }), stocks.map(function (s) { return { s: s, kind: 'Stock' }; }));
+      .concat(US.map(function (i) { return { s: i.s, kind: 'US index' }; }), MCX.map(function (i) { return { s: i.s, kind: 'MCX' }; }), stocks.map(function (s) { return { s: s, kind: 'Stock' }; }));
     return all.filter(function (r) { return r.s.indexOf(q) >= 0; })
       .sort(function (a, b) { return (a.s.indexOf(q) === 0 ? 0 : 1) - (b.s.indexOf(q) === 0 ? 0 : 1); }).slice(0, 60);
   }
@@ -1079,7 +1098,7 @@
   // ── The clock that drives it ────────────────────────────────
   var pricesAt = 0;
   function pulse() {
-    var gap = !(data && data.market_open) ? 30000 : fast ? 500 : 2000;
+    var gap = !(data && data.market_open) ? (usTries < 6 ? 2000 : 30000) : fast ? 500 : 2000;
     if (document.hidden || Date.now() - pricesAt < gap) return;
     pricesAt = Date.now();
     fetchPrices();

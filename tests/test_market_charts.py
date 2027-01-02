@@ -405,6 +405,10 @@ class TheLivePrices(unittest.TestCase):
         patched = mock.patch.object(app_module, "_market_chart_stream", self.stream)
         patched.start()
         self.addCleanup(patched.stop)
+        # And the US indices theirs, in test_us_indices.py.
+        american = mock.patch.object(app_module, "_us_quotes", mock.Mock(read=mock.Mock(return_value={})))
+        american.start()
+        self.addCleanup(american.stop)
 
     def test_the_pages_own_stream_wins_and_the_books_is_only_read(self):
         class Feed:

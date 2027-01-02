@@ -375,6 +375,34 @@ test('the drawing tools: each one draws, and undo and redo step through them', a
   await expect(page.locator('#mc-draw-bar')).toBeHidden();
 });
 
+// Phil, 2027-01-02: "can we have US indexes added to the watchlist?"
+test('the US indices: prices in the list, and a chart whose day runs over midnight', async ({ page }) => {
+  const us = { 'S&P 500': { price: 6930.5, change: 30.5, pct: 0.44 }, 'NASDAQ 100': { price: 25310, change: -120, pct: -0.47 }, 'DOW JONES': { price: 48100, change: 10, pct: 0.02 } };
+  await open(page);
+  await page.unroute('**/api/market-charts/prices');
+  let asked = 0; // the server's first answer has none yet
+  await page.route('**/api/market-charts/prices', (route) => route.fulfill({ json: { status: 'ok', prices: {}, ticker: null, us: ++asked > 1 ? us : {} } }));
+  await page.route('**/api/market-charts/candles?symbol=S%26P**', (route) => {
+    const candles = [];
+    for (const [day, bars] of [['2026-12-29', 78], ['2026-12-30', 63]] as const)
+      for (let i = 0; i < bars; i++) { const o = 6900 + (i % 10); candles.push({ t: at(`${day}T20:00:00`) + i * 300, o, h: o + 3, l: o - 2, c: o + 1, v: 100 }); }
+    return route.fulfill({ json: { ...payload('S&P 500', '5m'), label: 'S&P 500', exchange: 'US', session: { open: '09:30', close: '16:00', exchange: 'US', shift: -37800 }, candles, openings: [], supertrend: [], flips: [], sessions: [] } });
+  });
+  await page.clock.runFor(5000);
+  await expect(page.locator('[data-symbol="S&P 500"]')).toContainText('+30.50');
+  await expect(page.locator('[data-symbol="DOW JONES"]')).toContainText('48,100.00');
+  await page.clock.setFixedTime(new Date('2026-12-31T01:12:10+05:30'));
+  await page.click('[data-symbol="S&P 500"]');
+  await expect(page.locator('#mc-title')).toHaveText('S&P 500');
+  await expect.poll(async () => (await chart(page)).bars).toBe(141);
+  const got = await page.evaluate(() => {
+    const c = (window as unknown as { _pfChartCanvas: { marketAxes: { breaks: number }; marketTags: { countdown: string } } })._pfChartCanvas;
+    return { breaks: c.marketAxes.breaks, countdown: c.marketTags.countdown };
+  });
+  // One new session, not two days a night; and the 01:10 bar has 2:50 left.
+  expect(got).toEqual({ breaks: 1, countdown: '02:50' });
+});
+
 test('a failed load says so and offers another try', async ({ page }) => {
   await open(page);
   await page.unroute('**/api/market-charts/candles**');

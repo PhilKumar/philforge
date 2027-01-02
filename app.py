@@ -100,6 +100,7 @@ import engine.gap_carry as _gap_carry_mod
 import engine.gap_carry_paper as _gap_carry_paper
 import engine.supertrend_entry as _supertrend_mod
 import engine.supertrend_paper as _supertrend_paper
+import us_indices as _us_indices
 import webauthn_auth as _webauthn_mod
 from broker import zerodha as _zerodha
 from broker.dhan import (
@@ -27243,20 +27244,23 @@ _MARKET_CHART_RETRY_SEC = 60.0
 _MARKET_CHART_MAX_SERIES = 48
 _market_chart_series: dict[tuple, tuple[float, list, str]] = {}
 _market_chart_failed: dict[tuple, tuple[float, str]] = {}
-_market_chart_locks: dict[int, asyncio.Lock] = {}
+_market_chart_locks: dict[int, dict[str, asyncio.Lock]] = {}
 
 
-def _market_chart_lock() -> asyncio.Lock:
-    """One for the page, per event loop (a lock belongs to the loop it was first awaited on)."""
+def _market_chart_lock(source: str = "dhan") -> asyncio.Lock:
+    """One for each place the candles come from, per event loop (a lock belongs to
+    the loop it was first awaited on): a slow Yahoo never holds up NIFTY."""
     loop_id = id(asyncio.get_running_loop())
     if loop_id not in _market_chart_locks:
         _market_chart_locks.clear()
-        _market_chart_locks[loop_id] = asyncio.Lock()
-    return _market_chart_locks[loop_id]
+        _market_chart_locks[loop_id] = {}
+    return _market_chart_locks[loop_id].setdefault(source, asyncio.Lock())
 
 
 def _market_session_open(session: dict, now: datetime) -> bool:
     """Is this market trading now? A few minutes' grace lets the last bar settle."""
+    if session["exchange"] == "US":
+        return _us_indices.in_hours(now)
     if session["exchange"] == "MCX":
         if now.weekday() >= 5:
             return False
@@ -27285,7 +27289,8 @@ async def _market_chart_candles(
     hit = held()
     if hit:
         return hit[1], hit[2], False
-    async with _market_chart_lock():
+    american = spec["seg"] == "US"
+    async with _market_chart_lock("yahoo" if american else "dhan"):
         hit = held()
         if hit:
             return hit[1], hit[2], False
@@ -27295,22 +27300,27 @@ async def _market_chart_candles(
             if old:
                 return old[1], old[2], True
             raise HTTPException(status_code=502, detail=failed[1])
-        _user, broker_client, _source = await _request_broker_context(request)
-        if broker_client is None:
-            raise HTTPException(status_code=503, detail="Connect Dhan to load the candles.")
+        if not american:
+            _user, broker_client, _source = await _request_broker_context(request)
+            if broker_client is None:
+                raise HTTPException(status_code=503, detail="Connect Dhan to load the candles.")
         today = now.date()
         try:
-            frame, source = await _chart_candles(
-                request,
-                broker_client,
-                security_id=key[0],
-                exchange_segment=key[1],
-                instrument_type=_SCALP_UNDERLYING_INSTRUMENT.get(spec.get("kind"), "INDEX"),
-                from_date=(today - timedelta(days=days)).isoformat(),
-                to_date=today.isoformat(),
-                candle_type=candle_type,
-            )
-            candles = _frame_to_chart_candles(frame)
+            if american:
+                frame, source = {}, "yahoo"
+                candles = await asyncio.to_thread(_us_indices.candles, key[0], candle_type, days)
+            else:
+                frame, source = await _chart_candles(
+                    request,
+                    broker_client,
+                    security_id=key[0],
+                    exchange_segment=key[1],
+                    instrument_type=_SCALP_UNDERLYING_INSTRUMENT.get(spec.get("kind"), "INDEX"),
+                    from_date=(today - timedelta(days=days)).isoformat(),
+                    to_date=today.isoformat(),
+                    candle_type=candle_type,
+                )
+                candles = _frame_to_chart_candles(frame)
             if not candles:
                 raise RuntimeError("no candles came back")
             if "volume" in frame:
@@ -27353,7 +27363,8 @@ async def market_chart_candles(
 
     `ema` is for a page opened before `studies` existed and still up."""
     name = str(symbol or "").strip().upper()
-    if not _is_scalp_underlying(name):
+    american = name in _us_indices.INDICES
+    if not american and not _is_scalp_underlying(name):
         raise HTTPException(status_code=422, detail="Pick an index, a commodity or an F&O stock.")
     if not (2 <= ema <= 200 and 2 <= st_period <= 100 and 0.5 <= st_multiplier <= 10):
         raise HTTPException(status_code=422, detail="EMA 2-200, Supertrend period 2-100 and multiplier 0.5-10.")
@@ -27369,15 +27380,22 @@ async def market_chart_candles(
         span = _market_charts.chosen_span(minutes, pivots)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    try:
-        spec = await asyncio.to_thread(_ob.underlying_spec, name)
-    except _ob.OptionBuilderError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    session = _scalp_session(name, options=False)
+    now = datetime.now(IST)
+    if american:
+        spec = {"scrip": _us_indices.INDICES[name], "seg": "US", "label": name, "kind": "index"}
+        session = _us_indices.session(now)
+    else:
+        try:
+            spec = await asyncio.to_thread(_ob.underlying_spec, name)
+        except _ob.OptionBuilderError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        session = _scalp_session(name, options=False)
     candles, source, stale = await _market_chart_candles(request, name, spec, candle_type, days, session)
     open_hm = tuple(int(x) for x in session["open"].split(":"))
     close_hm = tuple(int(x) for x in session["close"].split(":"))
-    if tf in ("1d", "1w"):
+    if tf in ("1d", "1w") and american:
+        pass  # Yahoo's daily candles already hold the day still trading
+    elif tf in ("1d", "1w"):
         try:
             five = _market_charts.TIMEFRAMES["5m"]
             bars, _src, _old = await _market_chart_candles(request, name, spec, five[0], five[2], session)
@@ -27389,6 +27407,12 @@ async def market_chart_candles(
     # The day's move is the day's on every chart, and a week still trading is
     # told apart from last week's by its newest day.
     price, last_day = _market_charts.last_and_change(candles), candles[-1]["t"]
+    market_open = _market_session_open(session, now)
+    if american:
+        price = _us_quotes.held(name) or price  # the watchlist's own number
+        market_open = market_open and _market_charts.day_of(last_day) == _market_charts.day_of(
+            _us_indices.to_wall(now.timestamp())
+        )
     # The levels are worked out before the weeks are made: the week over New
     # Year holds days of two years.
     levels_from = candles
@@ -27414,7 +27438,9 @@ async def market_chart_candles(
             "flips": trend["flips"],
             "pivot_span": span,
             "sessions": _market_charts.sessions(levels_from, close_hm, pivots_back, span, daily),
-            "openings": _market_charts.openings(candles, minutes, close_hm),
+            "openings": _market_charts.openings(
+                candles, minutes, close_hm, windows=_us_indices.OPENINGS if american else _market_charts.OPENINGS
+            ),
             "extra_cpr": {str(m): _market_charts.extra_cpr(candles, minutes, m, open_hm, close_hm) for m in hours},
             "next_session": None,
             "studies": _market_charts.study_values(candles, wanted, minutes, open_hm),
@@ -27423,8 +27449,12 @@ async def market_chart_candles(
         }
         if tf in ("1d", "1w"):
             return out
-        nxt = _chart_next_day_cpr(candles, name, minutes, options=False)
-        levels = _market_charts.next_levels(daily or candles, nxt["future_t0"], span) if nxt["overlays"] else None
+        if american:
+            nxt = _us_indices.next_session(candles, minutes, now, _NEXT_DAY_CPR_GAP_BARS)
+        else:
+            nxt = _chart_next_day_cpr(candles, name, minutes, options=False)
+            nxt = nxt if nxt["overlays"] else None
+        levels = _market_charts.next_levels(daily or candles, nxt["future_t0"], span) if nxt else None
         if levels:
             # Placed by the next session's own clock, which the chart's axis
             # carries on from past the last bar.
@@ -27440,19 +27470,20 @@ async def market_chart_candles(
         return out
 
     built = await asyncio.to_thread(build)
-    return {
+    payload = {
         "status": "ok",
         "symbol": name,
         "label": spec.get("label") or name,
         "exchange": session["exchange"],
         "timeframe": tf,
         "session": session,
-        "market_open": _market_session_open(session, datetime.now(IST)),
+        "market_open": market_open,
         "candles": candles,
         "candle_source": source,
         "stale": stale,
         **built,
     }
+    return await asyncio.to_thread(_us_indices.real_times, payload) if american else payload
 
 
 # The indices the server's price stream may already carry for the books.
@@ -27460,6 +27491,7 @@ _MARKET_CHART_FEED_IDS = {"NIFTY": 13, "BANKNIFTY": 25, "FINNIFTY": 27, "MIDCPNI
 _MARKET_CHART_FEED_MAX_AGE_SEC = 5.0
 _MARKET_CHART_TICKER_ROWS = ("nifty", "banknifty", "sensex", "giftnifty", "vix")
 _MARKET_CHART_TICKER_MAX_AGE_SEC = 120.0
+_us_quotes = _us_indices.Quotes()  # S&P 500, Nasdaq 100 and Dow Jones, from Yahoo
 # NIFTY and SENSEX on a connection of their own, up only while a page watches.
 _market_chart_stream = _ChartStream(
     credentials=lambda: (config.DHAN_CLIENT_ID, dhan.access_token) if dhan._is_configured() else ("", ""),
@@ -27493,7 +27525,8 @@ async def market_chart_prices(request: Request):
         rows = {name: held[name] for name in _MARKET_CHART_TICKER_ROWS if held.get(name)}
         ticker = {"at": at, "rows": rows}
     closes = _market_chart_stream.closes()
-    return {"status": "ok", "prices": prices, "closes": closes, "fast": bool(fast), "ticker": ticker}
+    american = _us_quotes.read()
+    return {"status": "ok", "prices": prices, "closes": closes, "fast": bool(fast), "ticker": ticker, "us": american}
 
 
 def _get_scalp_engine(user_id: int | None = None, broker_client: DhanClient | None = None):

@@ -173,7 +173,9 @@ def next_levels(candles: list[dict], next_open: int, span: str) -> dict[str, flo
 OPENINGS = {"ib1": ((9, 15), (10, 15)), "ib4": ((5, 30), (9, 30))}
 
 
-def openings(candles: list[dict], minutes: int, close_hm: tuple[int, int], days: int = PIVOT_DAYS) -> list[dict]:
+def openings(
+    candles: list[dict], minutes: int, close_hm: tuple[int, int], days: int = PIVOT_DAYS, windows: dict = OPENINGS
+) -> list[dict]:
     """[{id, start, end, high, low}]: each day's opening high and low, once its window is over.
 
     None where the bars cannot measure it: a bar that runs over either end of
@@ -184,7 +186,7 @@ def openings(candles: list[dict], minutes: int, close_hm: tuple[int, int], days:
         return out
     for bars in _by_period(candles, "day")[-days:]:
         midnight = datetime.fromtimestamp(int(bars[0]["t"]), IST).replace(hour=0, minute=0, second=0, microsecond=0)
-        for name, (start_hm, end_hm) in OPENINGS.items():
+        for name, (start_hm, end_hm) in windows.items():
             begin, over = (int(midnight.replace(hour=h, minute=m).timestamp()) for h, m in (start_hm, end_hm))
             inside = [b for b in bars if b["t"] < over and b["t"] + minutes * 60 > begin]
             if not inside or inside[0]["t"] < begin or inside[-1]["t"] + minutes * 60 > over:
